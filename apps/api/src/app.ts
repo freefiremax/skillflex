@@ -25,6 +25,7 @@ import { orgRoutes } from './modules/orgs/routes.js'
 import { consentRoutes } from './modules/consent/routes.js'
 import { liveRoutes } from './modules/live/routes.js'
 import { internalRoutes } from './modules/internal/routes.js'
+import { activityRoutes } from './modules/activity/routes.js'
 
 export async function buildApp() {
   const app = Fastify({
@@ -186,6 +187,7 @@ export async function buildApp() {
   await app.register(consentRoutes, { prefix: '/api/consent' })
   await app.register(liveRoutes, { prefix: '/api/live' })
   await app.register(internalRoutes, { prefix: '/api/internal' })
+  await app.register(activityRoutes, { prefix: '/api/activity' })
 
   return app
 }

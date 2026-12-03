@@ -131,6 +131,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOut() {
         setToken(null)
         localStorage.removeItem(LANG_KEY)
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith('skillflex.activity.outbox.')) {
+            localStorage.removeItem(key)
+          }
+        }
         setMe(null)
         setAuthError(null)
       },

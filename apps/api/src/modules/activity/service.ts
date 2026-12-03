@@ -1,0 +1,679 @@
+import { randomUUID } from 'node:crypto'
+import { prisma } from '@skillflex/db'
+import {
+  ACTIVITY_FINALIZER_VERSION,
+  ACTIVITY_NOTICE_VERSION,
+  ACTIVITY_POLICY_VERSION,
+  ACTIVITY_PROTOCOL_VERSION,
+  effectiveLiveClassStatus,
+  type ActivityCheckpointResult,
+  type OpenActivitySessionInput,
+  type SubmitCheckpointsInput,
+} from '@skillflex/shared'
+import { badRequest, conflict, forbidden, notFound } from '../../lib/auth.js'
+import { env } from '../../lib/env.js'
+import { orgIdsForUser } from '../live/service.js'
+import {
+  computeExpectedSlots,
+  computeFirstEligibleSlot,
+  derivePhaseSeconds,
+  evaluateSampleEligibility,
+  type ActivityTimingConfig,
+} from './timing.js'
+
+export interface ActivityServiceDeps {
+  clock?: () => Date
+  timing?: ActivityTimingConfig
+  phaseSecret?: string
+  trackingEnabled?: boolean
+  allowedCohortIds?: string[] | null
+}
+
+function resolveTiming(deps?: ActivityServiceDeps): ActivityTimingConfig {
+  return (
+    deps?.timing ?? {
+      intervalSeconds: env.ACTIVITY_INTERVAL_SECONDS,
+      sampleLateToleranceSeconds: env.ACTIVITY_SAMPLE_LATE_TOLERANCE_SECONDS,
+      receiptGraceSeconds: env.ACTIVITY_RECEIPT_GRACE_SECONDS,
+      clockSkewSeconds: env.ACTIVITY_CLOCK_SKEW_SECONDS,
+      lessonIdleTimeoutSeconds: env.ACTIVITY_LESSON_IDLE_TIMEOUT_SECONDS,
+      lessonMaxDurationSeconds: env.ACTIVITY_LESSON_MAX_DURATION_SECONDS,
+    }
+  )
+}
+
+function resolveAllowedCohorts(deps?: ActivityServiceDeps): string[] | null {
+  if (deps?.allowedCohortIds !== undefined) return deps.allowedCohortIds
+  const raw = env.ACTIVITY_COHORT_IDS?.trim()
+  if (!raw) return null
+  const ids = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return ids.length > 0 ? ids : null
+}
+
+function assertActivityEnabled(cohortId: string | null, deps?: ActivityServiceDeps) {
+  const enabled = deps?.trackingEnabled ?? env.ACTIVITY_TRACKING_ENABLED
+  if (!enabled) {
+    throw forbidden('Activity tracking is not enabled in this environment')
+  }
+  const allowed = resolveAllowedCohorts(deps)
+  if (allowed && (!cohortId || !allowed.includes(cohortId))) {
+    throw forbidden('Activity tracking is not enabled for your cohort')
+  }
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: string }).code === 'P2002'
+  )
+}
+
+function formatSessionSchedule(
+  session: {
+    id: string
+    classId: string | null
+    lessonId: string | null
+    policyVersion: string
+    phaseSeconds: number
+    anchorAt: Date
+    effectiveStartAt: Date
+    effectiveEndAt: Date | null
+    finalizeAfter: Date | null
+    finalizedAt: Date | null
+    state: string
+  },
+  now: Date,
+  timing: ActivityTimingConfig,
+) {
+  return {
+    sessionId: session.id,
+    contextType: session.classId ? ('live_class' as const) : ('lesson' as const),
+    classId: session.classId,
+    lessonId: session.lessonId,
+    protocolVersion: ACTIVITY_PROTOCOL_VERSION,
+    policyVersion: session.policyVersion,
+    noticeVersion: ACTIVITY_NOTICE_VERSION,
+    state: session.state,
+    serverNow: now.toISOString(),
+    anchorAt: session.anchorAt.toISOString(),
+    effectiveStartAt: session.effectiveStartAt.toISOString(),
+    effectiveEndAt: session.effectiveEndAt ? session.effectiveEndAt.toISOString() : null,
+    finalizeAfter: session.finalizeAfter ? session.finalizeAfter.toISOString() : null,
+    finalizedAt: session.finalizedAt ? session.finalizedAt.toISOString() : null,
+    intervalSeconds: timing.intervalSeconds,
+    phaseSeconds: session.phaseSeconds,
+    lateToleranceSeconds: timing.sampleLateToleranceSeconds,
+    receiptGraceSeconds: timing.receiptGraceSeconds,
+    firstEligibleSlot: computeFirstEligibleSlot(
+      session.anchorAt,
+      session.effectiveStartAt,
+      timing.intervalSeconds,
+    ),
+  }
+}
+
+export async function openOrResumeActivitySession(
+  userId: string,
+  studentId: string,
+  input: OpenActivitySessionInput,
+  deps?: ActivityServiceDeps,
+) {
+  const clock = deps?.clock ?? (() => new Date())
+  const now = clock()
+  const timing = resolveTiming(deps)
+  const phaseSecret = deps?.phaseSecret ?? env.ACTIVITY_PHASE_SECRET ?? env.JWT_SECRET
+
+  const student = await prisma.studentProfile.findUnique({
+    where: { id: studentId },
+    include: { cohort: { select: { id: true, orgId: true } } },
+  })
+  if (!student) throw forbidden('Student profile not found')
+
+  assertActivityEnabled(student.cohortId ?? null, deps)
+
+  if (input.classId) {
+    const orgIds = await orgIdsForUser(userId)
+    const cls = await prisma.liveClass.findFirst({
+      where: {
+        id: input.classId,
+        OR: [{ orgId: null }, { orgId: { in: orgIds } }],
+      },
+    })
+    if (!cls) throw notFound('Class not found')
+
+    const registration = await prisma.liveClassRegistration.findUnique({
+      where: { classId_studentId: { classId: cls.id, studentId } },
+    })
+    if (!registration) throw forbidden('Register for this class first')
+
+    const effectiveStatus = effectiveLiveClassStatus(cls)
+    if (effectiveStatus !== 'live') {
+      throw conflict('Class is not currently live', 'CLASS_NOT_LIVE')
+    }
+
+    const existing = await prisma.learningActivitySession.findUnique({
+      where: { studentId_classId: { studentId, classId: cls.id } },
+    })
+    if (existing) {
+      return formatSessionSchedule(existing, now, timing)
+    }
+
+    const anchorAt = cls.startedAt ?? cls.scheduledAt
+    const phaseSeconds = derivePhaseSeconds(
+      `${studentId}:class:${cls.id}:${anchorAt.toISOString()}`,
+      timing.intervalSeconds,
+      phaseSecret,
+    )
+
+    try {
+      const created = await prisma.learningActivitySession.create({
+        data: {
+          studentId,
+          classId: cls.id,
+          orgId: cls.orgId ?? student.cohort?.orgId ?? null,
+          policyVersion: ACTIVITY_POLICY_VERSION,
+          phaseSeconds,
+          anchorAt,
+          openedAt: now,
+          effectiveStartAt: now,
+          state: 'open',
+        },
+      })
+      return formatSessionSchedule(created, now, timing)
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        const winner = await prisma.learningActivitySession.findUnique({
+          where: { studentId_classId: { studentId, classId: cls.id } },
+        })
+        if (winner) return formatSessionSchedule(winner, now, timing)
+      }
+      throw err
+    }
+  }
+
+  // Lesson context
+  const lessonId = input.lessonId!
+  const lesson = await prisma.lesson.findUnique({
+    where: { id: lessonId },
+    include: { module: { include: { track: { select: { isPublished: true } } } } },
+  })
+  if (!lesson || !lesson.module.track.isPublished) {
+    throw notFound('Lesson not found')
+  }
+
+  const existingOpen = await prisma.learningActivitySession.findFirst({
+    where: {
+      studentId,
+      lessonId,
+      state: { in: ['open', 'finalizing'] },
+    },
+    orderBy: { openedAt: 'desc' },
+  })
+  if (existingOpen) {
+    return formatSessionSchedule(existingOpen, now, timing)
+  }
+
+  const anchorAt = now
+  const finalizeAfter = new Date(now.getTime() + timing.lessonIdleTimeoutSeconds * 1000)
+  const phaseSeconds = derivePhaseSeconds(
+    `${studentId}:lesson:${lessonId}:${anchorAt.toISOString()}`,
+    timing.intervalSeconds,
+    phaseSecret,
+  )
+
+  try {
+    const created = await prisma.learningActivitySession.create({
+      data: {
+        studentId,
+        lessonId,
+        orgId: student.cohort?.orgId ?? null,
+        policyVersion: ACTIVITY_POLICY_VERSION,
+        phaseSeconds,
+        anchorAt,
+        openedAt: now,
+        effectiveStartAt: now,
+        finalizeAfter,
+        state: 'open',
+      },
+    })
+    return formatSessionSchedule(created, now, timing)
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      const winner = await prisma.learningActivitySession.findFirst({
+        where: {
+          studentId,
+          lessonId,
+          state: { in: ['open', 'finalizing'] },
+        },
+        orderBy: { openedAt: 'desc' },
+      })
+      if (winner) return formatSessionSchedule(winner, now, timing)
+    }
+    throw err
+  }
+}
+
+interface LockedSessionRow {
+  id: string
+  studentId: string
+  classId: string | null
+  lessonId: string | null
+  phaseSeconds: number
+  anchorAt: Date
+  effectiveStartAt: Date
+  effectiveEndAt: Date | null
+  finalizeAfter: Date | null
+  state: string
+}
+
+export async function submitActivityCheckpoints(
+  studentId: string,
+  sessionId: string,
+  input: SubmitCheckpointsInput,
+  deps?: ActivityServiceDeps,
+) {
+  const clock = deps?.clock ?? (() => new Date())
+  const now = clock()
+  const timing = resolveTiming(deps)
+
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<LockedSessionRow[]>`
+      SELECT id, "studentId", "classId", "lessonId", "phaseSeconds",
+             "anchorAt", "effectiveStartAt", "effectiveEndAt", "finalizeAfter", state
+      FROM public.learning_activity_sessions
+      WHERE id = ${sessionId}
+      FOR UPDATE
+    `
+    const session = rows[0]
+    if (!session) throw notFound('Activity session not found')
+    if (session.studentId !== studentId) throw forbidden('Not your activity session')
+
+    let effectiveEndAt = session.effectiveEndAt ? new Date(session.effectiveEndAt) : null
+    let sessionState = session.state
+
+    if (session.classId) {
+      const cls = await tx.liveClass.findUnique({
+        where: { id: session.classId },
+        select: { status: true, endedAt: true },
+      })
+      if (cls?.status === 'cancelled' && sessionState !== 'cancelled') {
+        sessionState = 'cancelled'
+        effectiveEndAt = effectiveEndAt ?? now
+        await tx.learningActivitySession.update({
+          where: { id: session.id },
+          data: { state: 'cancelled', effectiveEndAt },
+        })
+      } else if (cls?.endedAt && !effectiveEndAt) {
+        effectiveEndAt = cls.endedAt
+        await tx.learningActivitySession.update({
+          where: { id: session.id },
+          data: {
+            effectiveEndAt,
+            finalizeAfter: new Date(
+              cls.endedAt.getTime() + timing.receiptGraceSeconds * 1000,
+            ),
+          },
+        })
+      }
+    } else if (session.lessonId) {
+      const hardCap = new Date(
+        new Date(session.effectiveStartAt).getTime() + timing.lessonMaxDurationSeconds * 1000,
+      )
+      if (!effectiveEndAt && now.getTime() >= hardCap.getTime()) {
+        effectiveEndAt = hardCap
+        await tx.learningActivitySession.update({
+          where: { id: session.id },
+          data: {
+            effectiveEndAt: hardCap,
+            finalizeAfter: new Date(hardCap.getTime() + timing.receiptGraceSeconds * 1000),
+            state: sessionState === 'open' ? 'finalizing' : sessionState,
+          },
+        })
+      }
+    }
+
+    const existingRows = await tx.activityCheckpoint.findMany({
+      where: {
+        sessionId: session.id,
+        slotIndex: { in: input.samples.map((s) => s.slot) },
+      },
+      select: { slotIndex: true },
+    })
+    const existingSlots = new Set(existingRows.map((r) => r.slotIndex))
+
+    const results: Array<{ slot: number; result: ActivityCheckpointResult }> = []
+    let acceptedCount = 0
+
+    for (const sample of input.samples) {
+      if (existingSlots.has(sample.slot)) {
+        results.push({ slot: sample.slot, result: 'duplicate' })
+        continue
+      }
+
+      const evaluation = evaluateSampleEligibility({
+        slot: sample.slot,
+        sampledAt: new Date(sample.sampledAt),
+        now,
+        anchorAt: new Date(session.anchorAt),
+        effectiveStartAt: new Date(session.effectiveStartAt),
+        effectiveEndAt,
+        phaseSeconds: session.phaseSeconds,
+        sessionState,
+        timing,
+      })
+
+      if (evaluation !== 'accepted') {
+        results.push({ slot: sample.slot, result: evaluation })
+        continue
+      }
+
+      const inserted = await tx.$queryRaw<Array<{ slotIndex: number }>>`
+        INSERT INTO public.activity_checkpoints ("sessionId", "slotIndex", signal, evidence, "receivedAt")
+        VALUES (${session.id}, ${sample.slot}, ${sample.signal}, ${sample.evidence ?? null}, ${now})
+        ON CONFLICT ("sessionId", "slotIndex") DO NOTHING
+        RETURNING "slotIndex"
+      `
+
+      if (inserted.length > 0) {
+        existingSlots.add(sample.slot)
+        acceptedCount += 1
+        results.push({ slot: sample.slot, result: 'accepted' })
+      } else {
+        results.push({ slot: sample.slot, result: 'duplicate' })
+      }
+    }
+
+    if (acceptedCount > 0) {
+      const nextFinalizeAfter =
+        session.lessonId && sessionState === 'open' && !effectiveEndAt
+          ? new Date(
+              Math.min(
+                now.getTime() + timing.lessonIdleTimeoutSeconds * 1000,
+                new Date(session.effectiveStartAt).getTime() +
+                  timing.lessonMaxDurationSeconds * 1000,
+              ),
+            )
+          : undefined
+
+      await tx.learningActivitySession.update({
+        where: { id: session.id },
+        data: {
+          lastAcceptedAt: now,
+          ...(nextFinalizeAfter ? { finalizeAfter: nextFinalizeAfter } : {}),
+        },
+      })
+    }
+
+    return {
+      sessionId: session.id,
+      serverNow: now.toISOString(),
+      results,
+    }
+  })
+}
+
+export async function getActivitySessionStatus(
+  studentId: string,
+  sessionId: string,
+  deps?: ActivityServiceDeps,
+) {
+  const clock = deps?.clock ?? (() => new Date())
+  const now = clock()
+  const timing = resolveTiming(deps)
+
+  const session = await prisma.learningActivitySession.findUnique({
+    where: { id: sessionId },
+    include: {
+      summary: true,
+      checkpoints: {
+        orderBy: { slotIndex: 'asc' },
+        select: { slotIndex: true, signal: true, evidence: true, receivedAt: true },
+      },
+    },
+  })
+  if (!session) throw notFound('Activity session not found')
+  if (session.studentId !== studentId) throw forbidden('Not your activity session')
+
+  const schedule = formatSessionSchedule(session, now, timing)
+
+  if (session.summary) {
+    return {
+      ...schedule,
+      summary: {
+        expectedCount: session.summary.expectedCount,
+        deliveredCount: session.summary.deliveredCount,
+        observedCount: session.summary.observedCount,
+        unconfirmedCount: session.summary.unconfirmedCount,
+        coverageReason: session.summary.coverageReason,
+        finalizedAt: session.summary.finalizedAt.toISOString(),
+      },
+      checkpoints: session.checkpoints.map((c) => ({
+        slot: c.slotIndex,
+        signal: c.signal,
+        evidence: c.evidence,
+        receivedAt: c.receivedAt.toISOString(),
+      })),
+    }
+  }
+
+  const endForEstimate = session.effectiveEndAt ?? now
+  const { firstSlot, lastSlotExclusive, expectedCount } = computeExpectedSlots(
+    session.anchorAt,
+    session.effectiveStartAt,
+    endForEstimate,
+    timing.intervalSeconds,
+  )
+  const eligibleCheckpoints = session.checkpoints.filter(
+    (c) => c.slotIndex >= firstSlot && c.slotIndex < lastSlotExclusive,
+  )
+  const observedCount = eligibleCheckpoints.filter((c) => c.signal === 'activity').length
+  const deliveredCount = eligibleCheckpoints.length
+
+  return {
+    ...schedule,
+    summary: null,
+    provisional: {
+      expectedCount,
+      deliveredCount,
+      observedCount,
+      unconfirmedCount: Math.max(0, expectedCount - deliveredCount),
+    },
+    checkpoints: session.checkpoints.map((c) => ({
+      slot: c.slotIndex,
+      signal: c.signal,
+      evidence: c.evidence,
+      receivedAt: c.receivedAt.toISOString(),
+    })),
+  }
+}
+
+export async function finishLessonActivitySession(
+  studentId: string,
+  sessionId: string,
+  deps?: ActivityServiceDeps,
+) {
+  const clock = deps?.clock ?? (() => new Date())
+  const now = clock()
+  const timing = resolveTiming(deps)
+
+  await prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<LockedSessionRow[]>`
+      SELECT id, "studentId", "classId", "lessonId", "phaseSeconds",
+             "anchorAt", "effectiveStartAt", "effectiveEndAt", "finalizeAfter", state
+      FROM public.learning_activity_sessions
+      WHERE id = ${sessionId}
+      FOR UPDATE
+    `
+    const session = rows[0]
+    if (!session) throw notFound('Activity session not found')
+    if (session.studentId !== studentId) throw forbidden('Not your activity session')
+    if (!session.lessonId) {
+      throw badRequest('Only lesson sessions can be finished by the student', 'NOT_LESSON_SESSION')
+    }
+
+    if (session.state === 'open') {
+      const effectiveEndAt = session.effectiveEndAt ?? now
+      const finalizeAfter = new Date(
+        effectiveEndAt.getTime() + timing.receiptGraceSeconds * 1000,
+      )
+      await tx.learningActivitySession.update({
+        where: { id: session.id },
+        data: {
+          effectiveEndAt,
+          finalizeAfter,
+          state: 'finalizing',
+        },
+      })
+    }
+  })
+
+  return getActivitySessionStatus(studentId, sessionId, deps)
+}
+
+/**
+ * Finalize one activity session inside a transaction using the same row lock
+ * (`FOR UPDATE`) as checkpoint submission so late writers either commit before
+ * the lock or see `finalized` / `cancelled`.
+ */
+export async function finalizeActivitySessionById(
+  sessionId: string,
+  deps?: ActivityServiceDeps,
+) {
+  const clock = deps?.clock ?? (() => new Date())
+  const now = clock()
+  const timing = resolveTiming(deps)
+
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<
+      Array<
+        LockedSessionRow & {
+          policyVersion: string
+          lastAcceptedAt: Date | null
+        }
+      >
+    >`
+      SELECT id, "studentId", "classId", "lessonId", "policyVersion", "phaseSeconds",
+             "anchorAt", "effectiveStartAt", "lastAcceptedAt", "effectiveEndAt",
+             "finalizeAfter", state
+      FROM public.learning_activity_sessions
+      WHERE id = ${sessionId}
+      FOR UPDATE
+    `
+    const session = rows[0]
+    if (!session) return null
+
+    let effectiveEndAt = session.effectiveEndAt ? new Date(session.effectiveEndAt) : null
+    let coverageReason = 'ok'
+    let nextState: 'finalized' | 'cancelled' = 'finalized'
+
+    if (session.classId) {
+      const cls = await tx.liveClass.findUnique({
+        where: { id: session.classId },
+        select: { status: true, endedAt: true, scheduledAt: true, durationMinutes: true },
+      })
+      if (!cls || cls.status === 'cancelled') {
+        nextState = 'cancelled'
+        coverageReason = 'cancelled'
+        effectiveEndAt = effectiveEndAt ?? now
+      } else if (cls.endedAt) {
+        effectiveEndAt = effectiveEndAt ?? cls.endedAt
+      } else {
+        // Hard close for live class if never explicitly ended: scheduledAt + duration + 1h
+        const hardClose = new Date(
+          cls.scheduledAt.getTime() + (cls.durationMinutes + 60) * 60_000,
+        )
+        effectiveEndAt = effectiveEndAt ?? (now.getTime() >= hardClose.getTime() ? hardClose : now)
+      }
+    } else if (session.lessonId) {
+      if (!effectiveEndAt) {
+        const lastActivity = session.lastAcceptedAt
+          ? new Date(session.lastAcceptedAt)
+          : new Date(session.effectiveStartAt)
+        const idleClose = new Date(
+          lastActivity.getTime() + timing.lessonIdleTimeoutSeconds * 1000,
+        )
+        const hardCap = new Date(
+          new Date(session.effectiveStartAt).getTime() + timing.lessonMaxDurationSeconds * 1000,
+        )
+        effectiveEndAt = idleClose.getTime() <= hardCap.getTime() ? idleClose : hardCap
+        coverageReason = 'timeout'
+      } else {
+        coverageReason = 'finished'
+      }
+    }
+
+    const finalEnd = effectiveEndAt ?? now
+    const { firstSlot, lastSlotExclusive, expectedCount } =
+      nextState === 'cancelled'
+        ? { firstSlot: 0, lastSlotExclusive: 0, expectedCount: 0 }
+        : computeExpectedSlots(
+            new Date(session.anchorAt),
+            new Date(session.effectiveStartAt),
+            finalEnd,
+            timing.intervalSeconds,
+          )
+
+    if (expectedCount === 0 && coverageReason === 'ok') {
+      coverageReason = 'insufficient_observation'
+    }
+
+    const checkpoints =
+      nextState === 'cancelled' || expectedCount === 0
+        ? []
+        : await tx.activityCheckpoint.findMany({
+            where: {
+              sessionId: session.id,
+              slotIndex: { gte: firstSlot, lt: lastSlotExclusive },
+            },
+            select: { signal: true },
+          })
+
+    const observedCount = checkpoints.filter((c) => c.signal === 'activity').length
+    const deliveredCount = checkpoints.length
+    const unconfirmedCount = Math.max(0, expectedCount - deliveredCount)
+
+    await tx.learningActivitySession.update({
+      where: { id: session.id },
+      data: {
+        effectiveEndAt: finalEnd,
+        finalizedAt: now,
+        state: nextState,
+      },
+    })
+
+    const summary = await tx.attendanceSummary.upsert({
+      where: { sessionId: session.id },
+      create: {
+        id: randomUUID(),
+        sessionId: session.id,
+        expectedCount,
+        deliveredCount,
+        observedCount,
+        unconfirmedCount,
+        intervalSeconds: timing.intervalSeconds,
+        policyVersion: session.policyVersion,
+        coverageReason,
+        finalizerVersion: ACTIVITY_FINALIZER_VERSION,
+        finalizedAt: now,
+      },
+      update: {
+        expectedCount,
+        deliveredCount,
+        observedCount,
+        unconfirmedCount,
+        intervalSeconds: timing.intervalSeconds,
+        policyVersion: session.policyVersion,
+        coverageReason,
+        finalizerVersion: ACTIVITY_FINALIZER_VERSION,
+        finalizedAt: now,
+      },
+    })
+
+    return { sessionId: session.id, state: nextState, summary }
+  })
+}

@@ -100,6 +100,19 @@ export async function consentRoutes(app: FastifyInstance) {
             submissions: { include: { feedback: true, assignment: true } },
             weeklyPlans: true,
             switchEvents: true,
+            activitySessions: {
+              include: { summary: true },
+              orderBy: { effectiveStartAt: 'desc' },
+            },
+            attendanceDecisions: {
+              select: {
+                classId: true,
+                state: true,
+                evidenceSource: true,
+                reasonCode: true,
+                decidedAt: true,
+              },
+            },
           },
         },
         mediaAssets: true,
@@ -119,6 +132,26 @@ export async function consentRoutes(app: FastifyInstance) {
         })) ?? [],
       weeklyPlans: me?.studentProfile?.weeklyPlans ?? [],
       mentorSwitches: me?.studentProfile?.switchEvents ?? [],
+      activitySummaries:
+        me?.studentProfile?.activitySessions.map((s) => ({
+          sessionId: s.id,
+          classId: s.classId,
+          lessonId: s.lessonId,
+          state: s.state,
+          effectiveStartAt: s.effectiveStartAt,
+          effectiveEndAt: s.effectiveEndAt,
+          summary: s.summary
+            ? {
+                expectedCount: s.summary.expectedCount,
+                deliveredCount: s.summary.deliveredCount,
+                observedCount: s.summary.observedCount,
+                unconfirmedCount: s.summary.unconfirmedCount,
+                coverageReason: s.summary.coverageReason,
+                finalizedAt: s.summary.finalizedAt,
+              }
+            : null,
+        })) ?? [],
+      attendanceDecisions: me?.studentProfile?.attendanceDecisions ?? [],
       recordings:
         me?.mediaAssets.map((m) => ({
           id: m.id,

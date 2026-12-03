@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
 import { LANGUAGE_LABELS } from '@skillflex/shared'
 import { api } from '../../lib/api'
+import { useAuth } from '../../lib/auth'
+import { useActivityTracker } from '../../lib/useActivityTracker'
+import { ActivityStatusCard } from '../../components/ActivityStatusCard'
 import {
   Alert,
   Empty,
@@ -75,17 +78,16 @@ function RecordingPlayer({ cls, onProgress }: { cls: LiveClassView; onProgress: 
 
 export default function LiveClassPage() {
   const { id } = useParams<{ id: string }>()
+  const { me } = useAuth()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  // Chat & interactive state for Live Now view
-  const [activeSideTab, setActiveSideTab] = useState<'participants' | 'chat'>('participants')
-  const [chatMessages, setChatMessages] = useState([
-    { sender: 'Rohan', text: 'This is very helpful!', time: '6:05 PM' },
-    { sender: 'Priya', text: 'Can you explain with an example?', time: '6:06 PM' },
-    { sender: 'Aman', text: 'Great session!', time: '6:07 PM' },
-  ])
+  // Lecture Q&A / notes state for Live Now view
+  const [activeSideTab, setActiveSideTab] = useState<'participants' | 'chat'>('chat')
+  const [chatMessages, setChatMessages] = useState<Array<{ sender: string; text: string; time: string }>>([])
   const [inputMsg, setInputMsg] = useState('')
+  const [joinedInApp, setJoinedInApp] = useState(false)
+  const [lastInteractionAt, setLastInteractionAt] = useState(0)
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['live-class', id],
@@ -98,6 +100,23 @@ export default function LiveClassPage() {
   })
 
   const cls = data?.class
+
+  const hasPlayerProgress = useCallback(() => false, [])
+  const activity = useActivityTracker({
+    contextType: 'live_class',
+    contextId: cls?.id,
+    studentId: me?.student?.id,
+    enabled: Boolean(
+      cls &&
+        cls.status === 'live' &&
+        cls.isRegistered &&
+        !cls.joinUrl &&
+        joinedInApp &&
+        me?.role === 'student',
+    ),
+    hasPlayerProgress,
+    lastInteractionAt,
+  })
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ['live-class', id] })
@@ -117,9 +136,15 @@ export default function LiveClassPage() {
   })
 
   const join = useMutation({
-    mutationFn: () => api.post<{ joinUrl: string | null }>(`/live/classes/${id}/join`),
+    mutationFn: () =>
+      api.post<{ joinUrl: string | null; isInApp?: boolean }>(`/live/classes/${id}/join`),
     onSuccess: async (res) => {
-      if (res.joinUrl) window.open(res.joinUrl, '_blank', 'noopener,noreferrer')
+      if (res.joinUrl) {
+        window.open(res.joinUrl, '_blank', 'noopener,noreferrer')
+      } else {
+        setJoinedInApp(true)
+        setLastInteractionAt(Date.now())
+      }
       await invalidate()
     },
   })
@@ -136,6 +161,7 @@ export default function LiveClassPage() {
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault()
     if (!inputMsg.trim()) return
+    setLastInteractionAt(Date.now())
     setChatMessages((prev) => [
       ...prev,
       { sender: 'You', text: inputMsg.trim(), time: 'Just now' },
@@ -208,9 +234,9 @@ export default function LiveClassPage() {
             </div>
             <div>
               <span style={{ color: 'var(--master-muted)', fontSize: '13px', display: 'block' }}>
-                Live participants
+                Registered learners
               </span>
-              <strong style={{ fontSize: '24px' }}>{cls.seatsTaken || 28}</strong>
+              <strong style={{ fontSize: '24px' }}>{cls.seatsTaken}</strong>
             </div>
           </div>
 
@@ -234,9 +260,9 @@ export default function LiveClassPage() {
             </div>
             <div>
               <span style={{ color: 'var(--master-muted)', fontSize: '13px', display: 'block' }}>
-                Duration
+                Scheduled length
               </span>
-              <strong style={{ fontSize: '24px' }}>00:24:12</strong>
+              <strong style={{ fontSize: '24px' }}>{cls.durationMinutes} min</strong>
             </div>
           </div>
 
@@ -260,12 +286,21 @@ export default function LiveClassPage() {
             </div>
             <div>
               <span style={{ color: 'var(--master-muted)', fontSize: '13px', display: 'block' }}>
-                Recording
+                Session mode
               </span>
-              <strong style={{ fontSize: '20px', color: '#e94e5b' }}>🔴 ON</strong>
+              <strong style={{ fontSize: '18px', color: 'var(--master-green)' }}>
+                {cls.joinUrl ? 'External meeting' : 'In-app lecture'}
+              </strong>
             </div>
           </div>
         </div>
+
+        <ActivityStatusCard
+          uiState={activity.uiState}
+          schedule={activity.schedule}
+          nextCheckAt={activity.nextCheckAt}
+          onRefresh={() => void activity.refreshStatus()}
+        />
 
         {/* Live Room Stage & Sidebar */}
         <div className="master-2col">
@@ -350,7 +385,11 @@ export default function LiveClassPage() {
                     style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
                     onClick={() => join.mutate()}
                   >
-                    Open Meeting Room →
+                    {cls.joinUrl
+                      ? 'Open Meeting Room →'
+                      : joinedInApp
+                        ? 'In Lecture Room ✓'
+                        : 'Join Lecture on SkillFlex →'}
                   </button>
                 )}
               </div>
@@ -654,7 +693,9 @@ export default function LiveClassPage() {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
               <Pill>{LANGUAGE_LABELS[cls.language]}</Pill>
               <Pill>{cls.durationMinutes} min</Pill>
-              {cls.attendedAt && <Pill tone="ok">You attended</Pill>}
+              {cls.attendedAt && (
+                <Pill tone="warn">Meeting link opened · Participation needs verification</Pill>
+              )}
               {cls.hasRecording && <Pill tone="brand">Recording available</Pill>}
             </div>
             <p style={{ color: 'var(--master-muted)', fontSize: '14px', lineHeight: 1.45, margin: 0 }}>

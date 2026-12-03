@@ -2,10 +2,14 @@ import { prisma } from '@skillflex/db'
 import { buildApp } from './app.js'
 import { env } from './lib/env.js'
 import { startRetentionJob } from './jobs/retention.js'
+import { startActivityFinalizationJob } from './jobs/activity-finalization.js'
 
 const app = await buildApp()
 
 startRetentionJob(app.log)
+if (env.ACTIVITY_SCHEDULER_ENABLED) {
+  startActivityFinalizationJob(app.log)
+}
 
 /** Close the DB pool on shutdown so nodemon/tsx restarts don't leak handles. */
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

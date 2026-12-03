@@ -89,7 +89,6 @@ export function joinability(cls: ClassRow): {
   else if (status === 'ended') reason = 'This class has ended.'
   else if (now < opensAt.getTime()) reason = 'The room opens shortly before the start time.'
   else if (cls.status !== 'live') reason = 'Waiting for the mentor to start the class.'
-  else if (!cls.joinUrl) reason = 'The mentor has not attached a room link yet.'
 
   return { status, canJoin: reason === null, opensAt, closesAt, reason }
 }
@@ -175,6 +174,7 @@ export async function serializeClass(
     joinBlockedReason: registered ? reason : 'Register first to get the room link.',
     /** Never leaked before the room opens — see the /join route. */
     joinUrl: canJoin && registered ? cls.joinUrl : null,
+    isInApp: !cls.joinUrl,
     isRegistered: registered,
     attendedAt: registration?.attendedAt ?? null,
     /** Both null until the mentor actually runs it — see effectiveLiveClassStatus. */

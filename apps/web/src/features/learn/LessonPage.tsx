@@ -1,8 +1,11 @@
+import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { LANGUAGE_LABELS, type Language } from '@skillflex/shared'
 import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
+import { useActivityTracker } from '../../lib/useActivityTracker'
+import { ActivityStatusCard } from '../../components/ActivityStatusCard'
 import { Card, ErrorNote, Loading, Pill, PlaybackVideo } from '../../components/ui'
 
 interface LessonDetail {
@@ -32,13 +35,29 @@ interface LessonDetail {
 
 export default function LessonPage() {
   const { id } = useParams<{ id: string }>()
-  const { language, setLanguage } = useAuth()
+  const { me, language, setLanguage } = useAuth()
   const navigate = useNavigate()
+  const [lastInteractionAt, setLastInteractionAt] = useState(0)
+  const lastVideoProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: 0 })
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['lesson', id, language],
     queryFn: () => api.get<LessonDetail>(`/curriculum/lessons/${id}?language=${language}`),
     enabled: Boolean(id),
+  })
+
+  const hasPlayerProgress = useCallback(() => {
+    const { at } = lastVideoProgressRef.current
+    return at > 0 && Date.now() - at <= 60_000
+  }, [])
+
+  const activity = useActivityTracker({
+    contextType: 'lesson',
+    contextId: id,
+    studentId: me?.student?.id,
+    enabled: Boolean(data && me?.role === 'student'),
+    hasPlayerProgress,
+    lastInteractionAt,
   })
 
   if (isLoading) return <Loading rows={3} />
@@ -59,11 +78,29 @@ export default function LessonPage() {
         {data.summary && <p className="small">{data.summary}</p>}
       </div>
 
-      <PlaybackVideo
-        className="video-frame video-frame-wide"
-        src={data.playbackUrl}
-        missingTitle="Video coming soon"
-        missingBody="This lesson's recording hasn't been uploaded to this environment yet."
+      <div
+        onTimeUpdateCapture={(e) => {
+          const video = e.target as HTMLVideoElement
+          if (!video || typeof video.currentTime !== 'number' || video.paused || video.seeking) return
+          if (video.currentTime > lastVideoProgressRef.current.time + 1) {
+            lastVideoProgressRef.current = { time: video.currentTime, at: Date.now() }
+          }
+        }}
+      >
+        <PlaybackVideo
+          className="video-frame video-frame-wide"
+          src={data.playbackUrl}
+          missingTitle="Video coming soon"
+          missingBody="This lesson's recording hasn't been uploaded to this environment yet."
+        />
+      </div>
+
+      <ActivityStatusCard
+        uiState={activity.uiState}
+        schedule={activity.schedule}
+        nextCheckAt={activity.nextCheckAt}
+        onFinish={() => void activity.finishSession()}
+        onRefresh={() => void activity.refreshStatus()}
       />
 
       {/* Language availability is honest: we say which languages exist rather
@@ -77,7 +114,10 @@ export default function LessonPage() {
                 key={l}
                 type="button"
                 className={`btn btn-sm ${l === language ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setLanguage(l)}
+                onClick={() => {
+                  setLanguage(l)
+                  setLastInteractionAt(Date.now())
+                }}
               >
                 {LANGUAGE_LABELS[l]}
               </button>
@@ -110,7 +150,10 @@ export default function LessonPage() {
 
               <button
                 className="btn btn-primary btn-block"
-                onClick={() => navigate(`/assignments/${a.id}/record`)}
+                onClick={() => {
+                  setLastInteractionAt(Date.now())
+                  navigate(`/assignments/${a.id}/record`)
+                }}
               >
                 {a.mySubmission ? 'Record it again' : 'Record my answer'}
               </button>

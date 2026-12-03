@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { env } from '../../lib/env.js'
 import { unauthorized } from '../../lib/auth.js'
 import { purgeExpiredMedia } from '../../jobs/retention.js'
+import { runActivityFinalizationBatch } from '../../jobs/activity-finalization.js'
 
 /**
  * Machine-only routes. No JWT here — the caller is Vercel Cron, not a user, so
@@ -28,5 +29,18 @@ export async function internalRoutes(app: FastifyInstance) {
 
     const purged = await purgeExpiredMedia(request.log)
     return reply.send({ ok: true, purged })
+  })
+
+  app.get('/activity-finalization', async (request, reply) => {
+    if (!env.CRON_SECRET) {
+      request.log.warn('activity-finalization cron hit but CRON_SECRET is not configured')
+      throw unauthorized('Not authorised')
+    }
+    if (request.headers.authorization !== `Bearer ${env.CRON_SECRET}`) {
+      throw unauthorized('Not authorised')
+    }
+
+    const result = await runActivityFinalizationBatch(request.log)
+    return reply.send({ ok: true, ...result })
   })
 }

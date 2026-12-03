@@ -1,0 +1,20 @@
+FROM node:20-bookworm-slim AS base
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages/db/package.json packages/db/
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+
+RUN npm ci
+
+COPY packages/ packages/
+COPY apps/api/ apps/api/
+
+RUN npm run db:generate && npm run typecheck -w @skillflex/shared && npm run typecheck -w @skillflex/db && npm run typecheck -w @skillflex/api
+
+USER node
+EXPOSE 4000
+
+CMD ["npm", "run", "start", "-w", "@skillflex/api"]
