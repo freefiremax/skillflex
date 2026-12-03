@@ -443,7 +443,12 @@ export default function MentorLivePage() {
     cls: c,
     expanded: expanded === c.id,
     onToggle: () => setExpanded((prev) => (prev === c.id ? null : c.id)),
-    onAction: (verb: 'start' | 'end' | 'cancel' | 'unpublish') => action.mutate({ id: c.id, verb }),
+    onAction: (verb: 'start' | 'end' | 'cancel' | 'unpublish') => {
+      action.mutate({ id: c.id, verb })
+      if (verb === 'start' && !c.joinUrl) {
+        setActiveRoomClass(c)
+      }
+    },
     onOpenAttachModal: () => {
       setAttachModalClass(c)
       setAttachFile(null)
@@ -494,7 +499,13 @@ export default function MentorLivePage() {
           </div>
         </section>
 
-        <LiveMediaStage title={activeRoomClass.title} hostName="You (Mentor)" />
+        <LiveMediaStage
+          classId={activeRoomClass.id}
+          role="mentor"
+          userName="Mentor"
+          title={activeRoomClass.title}
+          hostName="You (Mentor)"
+        />
 
         <div className="master-card" style={{ marginTop: '20px' }}>
           <MentorAttendancePanel classId={activeRoomClass.id} />

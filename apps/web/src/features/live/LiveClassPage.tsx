@@ -308,6 +308,9 @@ export default function LiveClassPage() {
           {/* Main Stage */}
           <div>
             <LiveMediaStage
+              classId={cls.id}
+              role="student"
+              userName={me?.name ?? 'Student'}
               title={cls.title}
               hostName={cls.mentor.name}
               extraControls={
