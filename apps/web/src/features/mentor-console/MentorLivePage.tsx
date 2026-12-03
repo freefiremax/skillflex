@@ -23,6 +23,7 @@ import {
 } from '../../components/ui'
 import { LiveStatusPill } from '../live/LiveBits'
 import { MentorAttendancePanel } from './MentorAttendancePanel'
+import { LiveMediaStage } from '../../components/LiveMediaStage'
 
 interface MentorClassView {
   id: string
@@ -255,6 +256,8 @@ export default function MentorLivePage() {
 
   // Video playback modal
   const [playingVideo, setPlayingVideo] = useState<{ title: string; url: string } | null>(null)
+  // In-app Mentor Live Lecture Room
+  const [activeRoomClass, setActiveRoomClass] = useState<MentorClassView | null>(null)
 
   const classes = useQuery({
     queryKey: ['mentor-live-classes'],
@@ -322,7 +325,12 @@ export default function MentorLivePage() {
       if (verb === 'unpublish') return api.del(`/live/classes/${id}/recording`)
       return api.post(`/live/classes/${id}/${verb}`)
     },
-    onSuccess: invalidate,
+    onSuccess: async (_data, vars) => {
+      if (vars.verb === 'end' || vars.verb === 'cancel') {
+        setActiveRoomClass(null)
+      }
+      await invalidate()
+    },
   })
 
   // Handle file selection in Upload Recorded Lecture view
@@ -443,6 +451,7 @@ export default function MentorLivePage() {
       setAttachError(null)
     },
     onWatchRecording: (title: string, url: string) => setPlayingVideo({ title, url }),
+    onOpenRoom: () => setActiveRoomClass(c),
     busy: action.isPending || isAttaching,
     edit: {
       draft: editing?.id === c.id ? editing.draft : null,
@@ -453,6 +462,46 @@ export default function MentorLivePage() {
       onSave: () => editing && update.mutate(editing),
     },
   })
+
+  if (activeRoomClass) {
+    return (
+      <div className="master-container">
+        <div className="row-between wrap" style={{ marginBottom: '16px', gap: '10px' }}>
+          <button
+            type="button"
+            className="master-chip"
+            onClick={() => setActiveRoomClass(null)}
+          >
+            ← Back to classes
+          </button>
+          <button
+            type="button"
+            className="btn btn-record btn-sm"
+            disabled={action.isPending}
+            onClick={() => action.mutate({ id: activeRoomClass.id, verb: 'end' })}
+          >
+            End lecture
+          </button>
+        </div>
+
+        <section className="master-hero" style={{ marginBottom: '20px' }}>
+          <div className="master-hero-copy">
+            <h1>{activeRoomClass.title}</h1>
+            <p>
+              Live on SkillFlex · {activeRoomClass.seatsTaken} / {activeRoomClass.capacity} registered ·{' '}
+              {activeRoomClass.durationMinutes} min
+            </p>
+          </div>
+        </section>
+
+        <LiveMediaStage title={activeRoomClass.title} hostName="You (Mentor)" />
+
+        <div className="master-card" style={{ marginTop: '20px' }}>
+          <MentorAttendancePanel classId={activeRoomClass.id} />
+        </div>
+      </div>
+    )
+  }
 
   // ---------------------------------------------------------------------------
   // VIEW: Upload Dedicated Recorded Lecture
@@ -1386,6 +1435,7 @@ function MentorClassCard({
   expanded,
   onToggle,
   onAction,
+  onOpenRoom,
   onOpenAttachModal,
   onWatchRecording,
   busy,
@@ -1395,6 +1445,7 @@ function MentorClassCard({
   expanded: boolean
   onToggle: () => void
   onAction: (verb: 'start' | 'end' | 'cancel' | 'unpublish') => void
+  onOpenRoom: () => void
   onOpenAttachModal: () => void
   onWatchRecording: (title: string, url: string) => void
   busy: boolean
@@ -1451,7 +1502,7 @@ function MentorClassCard({
         )}
         {cls.status === 'live' && (
           <>
-            {cls.joinUrl && (
+            {cls.joinUrl ? (
               <a
                 className="master-btn-primary"
                 style={{ padding: '8px 16px', fontSize: '14px', textDecoration: 'none' }}
@@ -1461,6 +1512,15 @@ function MentorClassCard({
               >
                 Open room →
               </a>
+            ) : (
+              <button
+                type="button"
+                className="master-btn-primary"
+                style={{ padding: '8px 16px', fontSize: '14px' }}
+                onClick={onOpenRoom}
+              >
+                Open lecture room →
+              </button>
             )}
             <button
               type="button"

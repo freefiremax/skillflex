@@ -6,6 +6,7 @@ import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
 import { useActivityTracker } from '../../lib/useActivityTracker'
 import { ActivityStatusCard } from '../../components/ActivityStatusCard'
+import { LiveMediaStage } from '../../components/LiveMediaStage'
 import {
   Alert,
   Empty,
@@ -306,105 +307,50 @@ export default function LiveClassPage() {
         <div className="master-2col">
           {/* Main Stage */}
           <div>
-            <article className="master-card" style={{ padding: '16px' }}>
-              <div
-                style={{
-                  borderRadius: '22px',
-                  overflow: 'hidden',
-                  position: 'relative',
-                  background: '#16202b',
-                }}
-              >
-                <img
-                  src="/assets/master/mentor-live-now/main-live.png"
-                  alt="Live session video"
-                  style={{ width: '100%', height: '420px', objectFit: 'cover', display: 'block' }}
-                />
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '16px',
-                    top: '16px',
-                    background: '#f22f45',
-                    color: '#fff',
-                    padding: '8px 14px',
-                    borderRadius: '20px',
-                    fontWeight: 800,
-                    fontSize: '13px',
-                  }}
-                >
-                  ◆ LIVE
-                </span>
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '16px',
-                    bottom: '16px',
-                    background: 'rgba(0,0,0,0.72)',
-                    color: '#fff',
-                    padding: '8px 14px',
-                    borderRadius: '14px',
-                    fontWeight: 700,
-                    fontSize: '14px',
-                  }}
-                >
-                  🎙 {cls.mentor.name}
-                </span>
-              </div>
-
-              {/* Controls */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(70px, 100%), 1fr))',
-                  gap: '10px',
-                  marginTop: '14px',
-                }}
-              >
-                <button type="button" className="master-chip" style={{ textAlign: 'center', padding: '12px 6px' }}>
-                  <span style={{ display: 'block', fontSize: '20px' }}>🎙</span> Mic
-                </button>
-                <button type="button" className="master-chip" style={{ textAlign: 'center', padding: '12px 6px' }}>
-                  <span style={{ display: 'block', fontSize: '20px' }}>▣</span> Camera
-                </button>
-                <button type="button" className="master-chip" style={{ textAlign: 'center', padding: '12px 6px' }}>
-                  <span style={{ display: 'block', fontSize: '20px' }}>▱</span> Share
-                </button>
-                <button
-                  type="button"
-                  className="master-chip"
-                  style={{ textAlign: 'center', padding: '12px 6px' }}
-                  onClick={() => setActiveSideTab('participants')}
-                >
-                  <span style={{ display: 'block', fontSize: '20px' }}>👥</span> Roster
-                </button>
-                {cls.canJoin && (
+            <LiveMediaStage
+              title={cls.title}
+              hostName={cls.mentor.name}
+              extraControls={
+                <>
                   <button
                     type="button"
-                    className="master-btn-primary"
-                    style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
-                    onClick={() => join.mutate()}
+                    className="master-chip"
+                    style={{ textAlign: 'center', padding: '12px 6px' }}
+                    onClick={() => setActiveSideTab('participants')}
                   >
-                    {cls.joinUrl
-                      ? 'Open Meeting Room →'
-                      : joinedInApp
-                        ? 'In Lecture Room ✓'
-                        : 'Join Lecture on SkillFlex →'}
+                    <span style={{ display: 'block', fontSize: '20px' }}>👥</span> Roster
                   </button>
-                )}
-              </div>
-
-              {/* Quick Actions */}
-              <div style={{ marginTop: '18px' }}>
-                <h3 style={{ fontSize: '17px', margin: '0 0 10px', fontWeight: 800 }}>Quick actions</h3>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(130px, 100%), 1fr))', gap: '8px' }}>
-                  <button type="button" className="master-chip">▤ Show slides</button>
-                  <button type="button" className="master-chip">▣ Take questions</button>
-                  <button type="button" className="master-chip">▥ Add poll</button>
-                  <button type="button" className="master-chip">🔗 Share resource</button>
-                </div>
-              </div>
-            </article>
+                  {!cls.isRegistered ? (
+                    <button
+                      type="button"
+                      className="master-btn-primary"
+                      style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
+                      disabled={register.isPending || cls.isFull}
+                      onClick={() => register.mutate()}
+                    >
+                      {register.isPending
+                        ? 'Registering…'
+                        : cls.isFull
+                          ? 'Class full'
+                          : 'Register to join →'}
+                    </button>
+                  ) : cls.canJoin ? (
+                    <button
+                      type="button"
+                      className="master-btn-primary"
+                      style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
+                      onClick={() => join.mutate()}
+                    >
+                      {cls.joinUrl
+                        ? 'Open Meeting Room →'
+                        : joinedInApp
+                          ? 'In Lecture Room ✓'
+                          : 'Join Lecture on SkillFlex →'}
+                    </button>
+                  ) : null}
+                </>
+              }
+            />
           </div>
 
           {/* Sidebar (Participants & Chat) */}
