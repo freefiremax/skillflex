@@ -22,6 +22,7 @@ import {
   formatRelative,
 } from '../../components/ui'
 import { LiveStatusPill } from '../live/LiveBits'
+import { MentorAttendancePanel } from './MentorAttendancePanel'
 
 interface MentorClassView {
   id: string
@@ -877,13 +878,13 @@ export default function MentorLivePage() {
 
             <div style={{ marginBottom: '16px' }}>
               <label style={{ display: 'block', fontWeight: 750, color: '#4a596e', marginBottom: '8px' }}>
-                Room link (Google Meet, Zoom, Jitsi)
+                External room link (optional — leave blank to host lecture on SkillFlex)
               </label>
               <input
                 className="master-input"
                 value={draft.joinUrl}
                 onChange={(e) => setDraft({ ...draft, joinUrl: e.target.value })}
-                placeholder="https://meet.google.com/..."
+                placeholder="Optional: https://meet.google.com/..."
               />
             </div>
 
@@ -1529,7 +1530,7 @@ function ClassRoster({ classId }: { classId: string }) {
               <span style={{ color: 'var(--master-muted)' }}> · {r.cohort ?? 'no cohort'}</span>
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
-              {r.attendedAt ? <Pill tone="ok">Live</Pill> : <Pill>{formatDate(r.registeredAt)}</Pill>}
+              {r.attendedAt ? <Pill tone="warn">Meeting link opened</Pill> : <Pill>{formatDate(r.registeredAt)}</Pill>}
               {r.completedAt ? (
                 <Pill tone="ok">Watched</Pill>
               ) : r.watchedSeconds > 0 ? (
@@ -1539,6 +1540,7 @@ function ClassRoster({ classId }: { classId: string }) {
           </div>
         ))
       )}
+      <MentorAttendancePanel classId={classId} />
     </div>
   )
 }

@@ -32,6 +32,7 @@ export interface LiveClassView {
   canJoin: boolean
   joinBlockedReason: string | null
   joinUrl: string | null
+  isInApp?: boolean
   isRegistered: boolean
   attendedAt: string | null
   startedAt: string | null

@@ -9,6 +9,7 @@ import {
 import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
 import { Alert, Card, Empty, ErrorNote, Loading, Meter, Pill } from '../../components/ui'
+import { CollegeAttendanceSection } from './CollegeAttendanceSection'
 
 interface Report {
   cohortSize: number
@@ -353,6 +354,8 @@ export default function AdminPage() {
           <Alert tone="info">{r.note}</Alert>
         </>
       ) : null}
+
+      <CollegeAttendanceSection />
 
       <div className="section-title">Roster</div>
       {students.isLoading ? (

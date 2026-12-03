@@ -7,6 +7,8 @@ import {
   publishRecordingSchema,
   recordingProgressSchema,
   updateLiveClassSchema,
+  mentorAttendanceQuerySchema,
+  updateAttendanceDecisionSchema,
   effectiveLiveClassStatus,
   LIVE_CLASS_JOIN_GRACE_MINUTES,
 } from '@skillflex/shared'
@@ -288,14 +290,14 @@ export async function liveRoutes(app: FastifyInstance) {
     const { canJoin, reason } = joinability(cls)
     if (!canJoin) throw conflict(reason ?? 'You cannot join this class yet', 'JOIN_CLOSED')
 
-    if (!registration.attendedAt) {
+    if (cls.joinUrl && !registration.attendedAt) {
       await prisma.liveClassRegistration.update({
         where: { id: registration.id },
         data: { attendedAt: new Date() },
       })
     }
 
-    return { joinUrl: cls.joinUrl }
+    return { joinUrl: cls.joinUrl, isInApp: !cls.joinUrl }
   })
 
   /**
@@ -520,17 +522,12 @@ export async function liveRoutes(app: FastifyInstance) {
     const cls = await ownedClass(id, mentorId)
 
     if (cls.status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
-    if (!cls.joinUrl) {
-      // Starting without a room would show every student a Join button that
-      // goes nowhere. Refuse here rather than let them find out by tapping it.
-      throw badRequest('Add a room link before starting the class', 'NO_JOIN_URL')
-    }
 
     await prisma.liveClass.update({
       where: { id },
       data: { status: 'live', startedAt: cls.startedAt ?? new Date() },
     })
-    return { ok: true }
+    return { ok: true, isInApp: !cls.joinUrl }
   })
 
   /**
@@ -629,4 +626,210 @@ export async function liveRoutes(app: FastifyInstance) {
     await prisma.liveClass.update({ where: { id }, data: { status: 'cancelled' } })
     return { ok: true }
   })
+
+  /**
+   * Mentor attendance roster & review for an owned live class.
+   * Preserves `attendedAt` as "Meeting link opened" and surfaces four-minute
+   * activity summaries plus formal review decisions separately.
+   */
+  app.get('/mentor/classes/:id/attendance', { preHandler: requireRole('mentor') }, async (request) => {
+    const mentorId = currentMentorId(request)
+    const { id } = request.params as { id: string }
+    const query = mentorAttendanceQuerySchema.parse(request.query ?? {})
+    const cls = await ownedClass(id, mentorId)
+
+    const registrations = await prisma.liveClassRegistration.findMany({
+      where: { classId: id },
+      include: {
+        student: {
+          include: {
+            user: { select: { name: true } },
+            cohort: { select: { name: true } },
+          },
+        },
+        attendanceDecision: true,
+      },
+      orderBy: { registeredAt: 'asc' },
+    })
+
+    const sessions = await prisma.learningActivitySession.findMany({
+      where: { classId: id },
+      include: { summary: true },
+    })
+    const sessionByStudent = new Map(sessions.map((s) => [s.studentId, s]))
+
+    const mapped = registrations.map((reg) => {
+      const decision = reg.attendanceDecision
+      const session = sessionByStudent.get(reg.studentId)
+      const summary = session?.summary
+      const decisionState = decision?.state ?? 'pending_review'
+      const evidenceSource =
+        decision?.evidenceSource ??
+        (reg.attendedAt ? 'meeting_link_opened' : 'in_app_activity')
+
+      return {
+        registrationId: reg.id,
+        studentId: reg.studentId,
+        studentName: reg.student.user.name,
+        cohort: reg.student.cohort?.name ?? null,
+        registeredAt: reg.registeredAt.toISOString(),
+        meetingLinkOpenedAt: reg.attendedAt ? reg.attendedAt.toISOString() : null,
+        decisionState,
+        evidenceSource,
+        reasonCode: decision?.reasonCode ?? 'no_evidence',
+        revision: decision?.revision ?? 1,
+        decidedAt: decision?.decidedAt ? decision.decidedAt.toISOString() : null,
+        activitySummary: summary
+          ? {
+              expectedCount: summary.expectedCount,
+              deliveredCount: summary.deliveredCount,
+              observedCount: summary.observedCount,
+              unconfirmedCount: summary.unconfirmedCount,
+              coverageReason: summary.coverageReason,
+            }
+          : null,
+      }
+    })
+
+    const q = query.q?.trim().toLowerCase()
+    const filtered = mapped.filter((row) => {
+      if (query.state && row.decisionState !== query.state) return false
+      if (q) {
+        const hay = `${row.studentName} ${row.cohort ?? ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+
+    const total = filtered.length
+    const start = (query.page - 1) * query.pageSize
+    const rows = filtered.slice(start, start + query.pageSize)
+
+    return {
+      class: {
+        id: cls.id,
+        title: cls.title,
+        status: effectiveLiveClassStatus(cls),
+        scheduledAt: cls.scheduledAt.toISOString(),
+        startedAt: cls.startedAt ? cls.startedAt.toISOString() : null,
+        endedAt: cls.endedAt ? cls.endedAt.toISOString() : null,
+      },
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      rows,
+    }
+  })
+
+  /**
+   * Mentor records or corrects an attendance decision for a student registration
+   * in an owned class, using optimistic revision concurrency and an append-only audit trail.
+   */
+  app.patch(
+    '/mentor/classes/:id/attendance/:registrationId',
+    { preHandler: requireRole('mentor') },
+    async (request) => {
+      const mentorId = currentMentorId(request)
+      const user = currentUser(request)
+      const { id, registrationId } = request.params as { id: string; registrationId: string }
+      const body = updateAttendanceDecisionSchema.parse(request.body)
+      await ownedClass(id, mentorId)
+
+      const now = new Date()
+
+      const decision = await prisma.$transaction(async (tx) => {
+        const reg = await tx.liveClassRegistration.findFirst({
+          where: { id: registrationId, classId: id },
+        })
+        if (!reg) throw notFound('Registration not found for this class')
+
+        const existingRows = await tx.$queryRaw<
+          Array<{
+            id: string
+            state: string
+            revision: number
+            lastIdempotencyKey: string | null
+          }>
+        >`
+          SELECT id, state, revision, "lastIdempotencyKey"
+          FROM public.attendance_decisions
+          WHERE "registrationId" = ${registrationId}
+          FOR UPDATE
+        `
+        const existing = existingRows[0]
+
+        if (existing && existing.lastIdempotencyKey === body.idempotencyKey) {
+          return tx.attendanceDecision.findUniqueOrThrow({ where: { id: existing.id } })
+        }
+
+        const currentRevision = existing?.revision ?? 1
+        if (currentRevision !== body.expectedRevision) {
+          throw conflict(
+            'Attendance decision was updated by another reviewer. Refresh and try again.',
+            'REVISION_CONFLICT',
+          )
+        }
+
+        const nextRevision = currentRevision + 1
+
+        const saved = existing
+          ? await tx.attendanceDecision.update({
+              where: { id: existing.id },
+              data: {
+                state: body.state,
+                evidenceSource: 'mentor_review',
+                reasonCode: body.reasonCode,
+                revision: nextRevision,
+                lastIdempotencyKey: body.idempotencyKey,
+                reviewerUserId: user.sub,
+                decidedAt: now,
+              },
+            })
+          : await tx.attendanceDecision.create({
+              data: {
+                registrationId,
+                classId: id,
+                studentId: reg.studentId,
+                state: body.state,
+                evidenceSource: 'mentor_review',
+                reasonCode: body.reasonCode,
+                revision: nextRevision,
+                lastIdempotencyKey: body.idempotencyKey,
+                reviewerUserId: user.sub,
+                decidedAt: now,
+              },
+            })
+
+        await tx.attendanceDecisionAudit.create({
+          data: {
+            decisionId: saved.id,
+            registrationId,
+            previousState: existing?.state ?? null,
+            newState: body.state,
+            expectedRevision: body.expectedRevision,
+            newRevision: nextRevision,
+            evidenceSource: 'mentor_review',
+            reasonCode: body.reasonCode,
+            actorUserId: user.sub,
+            idempotencyKey: body.idempotencyKey,
+            note: body.note ?? null,
+          },
+        })
+
+        return saved
+      })
+
+      return {
+        decision: {
+          id: decision.id,
+          registrationId: decision.registrationId,
+          state: decision.state,
+          evidenceSource: decision.evidenceSource,
+          reasonCode: decision.reasonCode,
+          revision: decision.revision,
+          decidedAt: decision.decidedAt ? decision.decidedAt.toISOString() : null,
+        },
+      }
+    },
+  )
 }

@@ -1,6 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { prisma, readList, readObjectList, readRecord } from '@skillflex/db'
-import { createOrgSchema, createCohortSchema, SKILL_LABELS, type Language } from '@skillflex/shared'
+import {
+  createOrgSchema,
+  createCohortSchema,
+  orgAttendanceReportQuerySchema,
+  SKILL_LABELS,
+  type Language,
+} from '@skillflex/shared'
 import {
   conflict,
   currentUser,
@@ -203,6 +209,157 @@ export async function orgRoutes(app: FastifyInstance) {
       seats: subscription?.seats ?? 0,
       seatsUsed: used,
       status: subscription?.status ?? 'none',
+    }
+  })
+
+  /**
+   * Aggregate college attendance report, strictly scoped by current org membership.
+   * Separates "Meeting link opened" from verified attendance decisions and
+   * in-app four-minute activity summaries. Cancelled classes are excluded from
+   * required attendance denominators and reported separately.
+   */
+  app.get('/attendance-report', { preHandler: requireRole('college_admin') }, async (request) => {
+    const orgId = await adminOrgId(request)
+    const query = orgAttendanceReportQuerySchema.parse(request.query ?? {})
+
+    if (query.cohortId) {
+      const cohort = await prisma.cohort.findFirst({
+        where: { id: query.cohortId, orgId },
+        select: { id: true },
+      })
+      if (!cohort) throw forbidden('Cohort does not belong to your college')
+    }
+
+    const fromDate = query.from ? new Date(`${query.from}T00:00:00.000Z`) : undefined
+    const toDate = query.to ? new Date(`${query.to}T23:59:59.999Z`) : undefined
+    const dateFilter =
+      fromDate || toDate
+        ? {
+            ...(fromDate ? { gte: fromDate } : {}),
+            ...(toDate ? { lte: toDate } : {}),
+          }
+        : undefined
+
+    const memberships = await prisma.orgMembership.findMany({
+      where: {
+        orgId,
+        role: 'student',
+        ...(query.cohortId
+          ? { user: { studentProfile: { cohortId: query.cohortId } } }
+          : {}),
+      },
+      include: { user: { include: { studentProfile: { select: { id: true } } } } },
+    })
+
+    const studentIds = memberships
+      .map((m) => m.user.studentProfile?.id)
+      .filter((id): id is string => Boolean(id))
+
+    const cohorts = await prisma.cohort.findMany({
+      where: { orgId },
+      orderBy: [{ year: 'desc' }, { name: 'asc' }],
+      select: { id: true, name: true, year: true },
+    })
+
+    if (studentIds.length === 0) {
+      return {
+        cohortSize: 0,
+        cohorts,
+        range: { from: query.from ?? null, to: query.to ?? null },
+        liveClasses: {
+          registrations: 0,
+          cancelledRegistrations: 0,
+          meetingLinkOpened: 0,
+          decisions: { pendingReview: 0, present: 0, absent: 0, excused: 0 },
+        },
+        inAppActivity: {
+          sessionsFinalized: 0,
+          expectedCheckpoints: 0,
+          deliveredCheckpoints: 0,
+          observedCheckpoints: 0,
+          unconfirmedCheckpoints: 0,
+        },
+        note: 'Aggregate college totals only. Cancelled classes are excluded from required attendance.',
+      }
+    }
+
+    const [registrations, cancelledRegistrations, summaries] = await Promise.all([
+      prisma.liveClassRegistration.findMany({
+        where: {
+          studentId: { in: studentIds },
+          liveClass: {
+            status: { not: 'cancelled' },
+            ...(dateFilter ? { scheduledAt: dateFilter } : {}),
+          },
+        },
+        include: { attendanceDecision: { select: { state: true } } },
+      }),
+      prisma.liveClassRegistration.count({
+        where: {
+          studentId: { in: studentIds },
+          liveClass: {
+            status: 'cancelled',
+            ...(dateFilter ? { scheduledAt: dateFilter } : {}),
+          },
+        },
+      }),
+      prisma.attendanceSummary.findMany({
+        where: {
+          session: {
+            studentId: { in: studentIds },
+            state: 'finalized',
+            ...(dateFilter ? { effectiveStartAt: dateFilter } : {}),
+          },
+        },
+        select: {
+          expectedCount: true,
+          deliveredCount: true,
+          observedCount: true,
+          unconfirmedCount: true,
+        },
+      }),
+    ])
+
+    let meetingLinkOpened = 0
+    const decisions = { pendingReview: 0, present: 0, absent: 0, excused: 0 }
+    for (const reg of registrations) {
+      if (reg.attendedAt) meetingLinkOpened += 1
+      const state = reg.attendanceDecision?.state ?? 'pending_review'
+      if (state === 'present') decisions.present += 1
+      else if (state === 'absent') decisions.absent += 1
+      else if (state === 'excused') decisions.excused += 1
+      else decisions.pendingReview += 1
+    }
+
+    let expectedCheckpoints = 0
+    let deliveredCheckpoints = 0
+    let observedCheckpoints = 0
+    let unconfirmedCheckpoints = 0
+    for (const s of summaries) {
+      expectedCheckpoints += s.expectedCount
+      deliveredCheckpoints += s.deliveredCount
+      observedCheckpoints += s.observedCount
+      unconfirmedCheckpoints += s.unconfirmedCount
+    }
+
+    return {
+      cohortSize: studentIds.length,
+      cohorts,
+      range: { from: query.from ?? null, to: query.to ?? null },
+      liveClasses: {
+        registrations: registrations.length,
+        cancelledRegistrations,
+        meetingLinkOpened,
+        decisions,
+      },
+      inAppActivity: {
+        sessionsFinalized: summaries.length,
+        expectedCheckpoints,
+        deliveredCheckpoints,
+        observedCheckpoints,
+        unconfirmedCheckpoints,
+      },
+      note: 'Aggregate college totals only. Cancelled classes are excluded from required attendance.',
     }
   })
 }

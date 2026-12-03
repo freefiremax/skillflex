@@ -42,6 +42,7 @@ model Organization {
   cohorts       Cohort[]
   subscriptions Subscription[]
   liveClasses   LiveClass[]
+  activitySessions LearningActivitySession[]
 
   @@map("organizations")
 }
@@ -109,8 +110,10 @@ model User {
   mentorProfile  MentorProfile?
   memberships    OrgMembership[]
   consents       ConsentRecord[]
-  mediaAssets    MediaAsset[]
+  mediaAssets     MediaAsset[]
   supportMessages SupportMessage[]
+  reviewedAttendanceDecisions AttendanceDecision[]     @relation("attendance_decision_reviewer")
+  attendanceDecisionAudits    AttendanceDecisionAudit[] @relation("attendance_audit_actor")
 
   @@map("users")
 }
@@ -137,6 +140,8 @@ model StudentProfile {
   liveClassRegistrations LiveClassRegistration[]
   pronunciationAttempts  PronunciationAttempt[]
   battleAttempts         BattleAttempt[]
+  activitySessions       LearningActivitySession[]
+  attendanceDecisions    AttendanceDecision[]
 
   @@index([cohortId])
   @@map("student_profiles")
@@ -214,6 +219,7 @@ model Lesson {
   module      Module        @relation(fields: [moduleId], references: [id], onDelete: Cascade)
   assets      LessonAsset[]
   assignments Assignment[]
+  activitySessions LearningActivitySession[]
 
   @@index([moduleId])
   @@map("lessons")
@@ -411,6 +417,8 @@ model LiveClass {
   org            Organization?           @relation(fields: [orgId], references: [id], onDelete: SetNull)
   recordingMedia MediaAsset?             @relation("live_class_recording", fields: [recordingMediaId], references: [id], onDelete: SetNull)
   registrations  LiveClassRegistration[]
+  activitySessions LearningActivitySession[]
+  attendanceDecisions AttendanceDecision[]
 
   @@index([status, scheduledAt])
   @@index([mentorId, scheduledAt])
@@ -440,6 +448,8 @@ model LiveClassRegistration {
 
   liveClass LiveClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
   student   StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  attendanceDecision AttendanceDecision?
+  attendanceAudits   AttendanceDecisionAudit[]
 
   @@unique([classId, studentId])
   @@index([studentId])
@@ -634,5 +644,131 @@ model SupportMessage {
 
   @@index([userId, createdAt])
   @@map("support_messages")
+}
+
+// ---------------------------------------------------------------------------
+// Four-minute learning activity & attendance
+//
+// Additive tables only. LiveClassRegistration.attendedAt is preserved as-is
+// for backwards compatibility and represents "Meeting link opened" in new UIs.
+// ---------------------------------------------------------------------------
+
+model LearningActivitySession {
+  id               String    @id @default(cuid())
+  studentId        String
+  classId          String?
+  lessonId         String?
+  orgId            String?
+  policyVersion    String
+  phaseSeconds     Int
+  anchorAt         DateTime
+  openedAt         DateTime  @default(now())
+  effectiveStartAt DateTime
+  lastAcceptedAt   DateTime?
+  effectiveEndAt   DateTime?
+  finalizeAfter    DateTime?
+  finalizedAt      DateTime?
+  state            String    @default("open") // open | finalizing | finalized | cancelled
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  student     StudentProfile       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  liveClass   LiveClass?           @relation(fields: [classId], references: [id], onDelete: Cascade)
+  lesson      Lesson?              @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  org         Organization?        @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  checkpoints ActivityCheckpoint[]
+  summary     AttendanceSummary?
+
+  @@unique([studentId, classId])
+  @@index([classId, state])
+  @@index([studentId, effectiveStartAt])
+  @@index([state, finalizeAfter])
+  @@index([orgId])
+  @@map("learning_activity_sessions")
+}
+
+model ActivityCheckpoint {
+  sessionId  String
+  slotIndex  Int
+  signal     String // activity | connected_only
+  evidence   String? // player_progress | learning_interaction
+  receivedAt DateTime @default(now())
+
+  session LearningActivitySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, slotIndex])
+  @@index([receivedAt])
+  @@map("activity_checkpoints")
+}
+
+model AttendanceSummary {
+  id               String   @id @default(cuid())
+  sessionId        String   @unique
+  expectedCount    Int
+  deliveredCount   Int
+  observedCount    Int
+  unconfirmedCount Int
+  intervalSeconds  Int      @default(240)
+  policyVersion    String
+  coverageReason   String? // ok | insufficient_observation | cancelled | outage | timeout | finished
+  finalizerVersion Int      @default(1)
+  finalizedAt      DateTime @default(now())
+
+  session LearningActivitySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([finalizedAt])
+  @@map("attendance_summaries")
+}
+
+model AttendanceDecision {
+  id                 String    @id @default(cuid())
+  registrationId     String    @unique
+  classId            String
+  studentId          String
+  state              String    @default("pending_review") // pending_review | present | absent | excused
+  evidenceSource     String // in_app_activity | meeting_link_opened | mentor_review | provider_report
+  reasonCode         String
+  revision           Int       @default(1)
+  lastIdempotencyKey String?
+  reviewerUserId     String?
+  decidedAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  registration LiveClassRegistration     @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  liveClass    LiveClass                 @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student      StudentProfile            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  reviewer     User?                     @relation("attendance_decision_reviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  audits       AttendanceDecisionAudit[]
+
+  @@unique([classId, studentId])
+  @@index([classId, state])
+  @@index([studentId])
+  @@map("attendance_decisions")
+}
+
+model AttendanceDecisionAudit {
+  id               String   @id @default(cuid())
+  decisionId       String
+  registrationId   String
+  previousState    String?
+  newState         String
+  expectedRevision Int
+  newRevision      Int
+  evidenceSource   String
+  reasonCode       String
+  actorUserId      String?
+  providerName     String?
+  idempotencyKey   String?
+  note             String?
+  createdAt        DateTime @default(now())
+
+  decision     AttendanceDecision    @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  registration LiveClassRegistration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  actor        User?                 @relation("attendance_audit_actor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([registrationId, createdAt])
+  @@index([decisionId, createdAt])
+  @@map("attendance_decision_audits")
 }
 

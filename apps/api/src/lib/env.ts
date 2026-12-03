@@ -73,6 +73,27 @@ const envSchema = z.object({
   // one should surface as the chat saying it is unavailable, never as a boot
   // failure that takes the rest of the API with it.
   SUPPORT_LLM_MODEL: z.string().default('llama-3.3-70b-versatile'),
+
+  // --- Four-minute activity & attendance (gated off by default) ------------
+  ACTIVITY_TRACKING_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  ACTIVITY_COHORT_IDS: z.string().optional(),
+  ACTIVITY_SCHEDULER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  ACTIVITY_INTERVAL_SECONDS: z.coerce.number().int().min(10).max(3600).default(240),
+  ACTIVITY_SAMPLE_LATE_TOLERANCE_SECONDS: z.coerce.number().int().min(5).max(120).default(30),
+  ACTIVITY_RECEIPT_GRACE_SECONDS: z.coerce.number().int().min(10).max(600).default(120),
+  ACTIVITY_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(0).max(30).default(5),
+  ACTIVITY_LESSON_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().min(60).max(14400).default(1800),
+  ACTIVITY_LESSON_MAX_DURATION_SECONDS: z.coerce.number().int().min(300).max(28800).default(14400),
+  ACTIVITY_CHECKPOINT_RETENTION_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+  ACTIVITY_SUMMARY_RETENTION_DAYS: z.coerce.number().int().min(30).max(1825).default(365),
+  ACTIVITY_PHASE_SECRET: z.string().min(16).optional(),
+  REDIS_URL: z.string().url().optional(),
 })
 
 /**
