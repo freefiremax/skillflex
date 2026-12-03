@@ -1,12 +1,27 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { SKILLS, SKILL_LABELS, LANGUAGE_LABELS } from '@skillflex/shared'
+import {
+  ATTENDANCE_DECISION_LABELS,
+  ATTENDANCE_EVIDENCE_LABELS,
+  LANGUAGE_LABELS,
+  SKILLS,
+  SKILL_LABELS,
+  type AttendanceDecisionState,
+} from '@skillflex/shared'
 import { api } from '../../lib/api'
-import { ErrorNote, Loading } from '../../components/ui'
+import { Card, ErrorNote, Loading, Pill, formatDateTime } from '../../components/ui'
+import { StudentStreakBanner, useStudentActivityMe } from '../../components/StudentStreakBanner'
 import { LiveClassCard, type LiveClassView } from './LiveBits'
 import { useTranslation } from '../../lib/i18n'
 
-type Tab = 'upcoming' | 'mine' | 'recordings'
+type Tab = 'upcoming' | 'mine' | 'attendance' | 'recordings'
+
+const DECISION_TONE: Record<AttendanceDecisionState, 'default' | 'ok' | 'warn' | 'danger'> = {
+  pending_review: 'warn',
+  present: 'ok',
+  absent: 'danger',
+  excused: 'default',
+}
 
 export default function LivePage() {
   const { language, t } = useTranslation()
@@ -37,6 +52,8 @@ export default function LivePage() {
     queryFn: () => api.get<{ recordings: LiveClassView[] }>(`/live/recordings${qs}`),
     enabled: tab === 'recordings',
   })
+
+  const myActivity = useStudentActivityMe()
 
   const liveNow = (upcoming.data?.classes ?? []).filter((c) => c.status === 'live')
   const later = (upcoming.data?.classes ?? []).filter((c) => c.status !== 'live')
@@ -96,6 +113,11 @@ export default function LivePage() {
         </div>
       </section>
 
+      {/* Student Streak Banner */}
+      <div style={{ marginBottom: '20px' }}>
+        <StudentStreakBanner />
+      </div>
+
       {/* Navigation Tabs */}
       <nav className="master-tabs" aria-label="Live views">
         <button
@@ -114,6 +136,13 @@ export default function LivePage() {
         </button>
         <button
           type="button"
+          className={`master-tab ${tab === 'attendance' ? 'active' : ''}`}
+          onClick={() => setTab('attendance')}
+        >
+          My Attendance
+        </button>
+        <button
+          type="button"
           className={`master-tab ${tab === 'recordings' ? 'active' : ''}`}
           onClick={() => setTab('recordings')}
         >
@@ -123,7 +152,7 @@ export default function LivePage() {
 
       {/* Main Filter & Classes Panel */}
       <section className="master-card" style={{ padding: '24px' }}>
-        {tab !== 'mine' && (
+        {tab !== 'mine' && tab !== 'attendance' && (
           <div style={{ marginBottom: '22px' }}>
             <div className="master-chips">
               <button
@@ -288,6 +317,62 @@ export default function LivePage() {
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Tab: My Attendance */}
+        {tab === 'attendance' && (
+          <>
+            <ErrorNote error={myActivity.error} />
+            {myActivity.isLoading ? (
+              <Loading rows={3} />
+            ) : (myActivity.data?.lectureAttendance.length ?? 0) === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px 10px' }}>
+                <h2 style={{ fontSize: '20px', margin: '0 0 6px', fontWeight: 800 }}>
+                  No lecture attendance records yet
+                </h2>
+                <p style={{ fontSize: '14px', color: '#6c788b', margin: 0 }}>
+                  Register for and join a live lecture to track your attendance here.
+                </p>
+              </div>
+            ) : (
+              <div className="stack-sm">
+                <div className="master-section-title">Your lecture attendance</div>
+                {myActivity.data?.lectureAttendance.map((row) => (
+                  <Card key={row.classId} className="card-tight">
+                    <div className="row-between wrap" style={{ gap: '8px' }}>
+                      <div>
+                        <div className="strong">{row.title}</div>
+                        <div className="tiny faint">
+                          {formatDateTime(row.scheduledAt)} · {row.durationMinutes} min ·{' '}
+                          {row.isInApp ? 'In-app lecture' : 'External meeting'}
+                        </div>
+                      </div>
+                      <div className="row wrap" style={{ gap: '6px' }}>
+                        <Pill tone={DECISION_TONE[row.decisionState]}>
+                          {ATTENDANCE_DECISION_LABELS[row.decisionState]}
+                        </Pill>
+                        <Pill>{ATTENDANCE_EVIDENCE_LABELS[row.evidenceSource]}</Pill>
+                      </div>
+                    </div>
+
+                    {row.activitySummary && (
+                      <div className="tiny faint" style={{ marginTop: '6px' }}>
+                        4-minute checks: <strong>{row.activitySummary.observedCount}</strong> observed ·{' '}
+                        <strong>{row.activitySummary.deliveredCount}</strong> delivered /{' '}
+                        <strong>{row.activitySummary.expectedCount}</strong> expected ·{' '}
+                        <strong>{row.activitySummary.unconfirmedCount}</strong> unconfirmed
+                      </div>
+                    )}
+                    {!row.isInApp && row.meetingLinkOpenedAt && (
+                      <div className="tiny faint" style={{ marginTop: '6px' }}>
+                        Meeting link opened {formatDateTime(row.meetingLinkOpenedAt)}
+                      </div>
+                    )}
+                  </Card>
+                ))}
               </div>
             )}
           </>

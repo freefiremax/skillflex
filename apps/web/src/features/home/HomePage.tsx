@@ -4,6 +4,7 @@ import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
 import { useTranslation } from '../../lib/i18n'
 import { Art, Card } from '../../components/ui'
+import { StudentStreakBanner } from '../../components/StudentStreakBanner'
 
 /**
  * Home — how to use SkillFlex, in four steps.
@@ -125,6 +126,8 @@ export default function HomePage() {
 
   return (
     <div className="stack">
+      <StudentStreakBanner />
+
       <div className="home-hero">
         <h1>
           {t('home.greeting')}, {me?.name?.split(' ')[0]} <span aria-hidden>👋</span>
