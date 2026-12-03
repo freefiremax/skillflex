@@ -407,6 +407,18 @@ export async function submitActivityCheckpoints(
           ...(nextFinalizeAfter ? { finalizeAfter: nextFinalizeAfter } : {}),
         },
       })
+
+      if (session.classId) {
+        await syncAutomaticClassAttendance(
+          tx,
+          session.classId,
+          session.studentId,
+          'present',
+          'observed_participation',
+          now,
+          'Automatic attendance from in-app 4-minute checkpoint',
+        )
+      }
     }
 
     return {
@@ -674,6 +686,85 @@ export async function finalizeActivitySessionById(
       },
     })
 
+    if (session.classId && nextState !== 'cancelled' && expectedCount > 0) {
+      const autoState = deliveredCount / expectedCount >= 0.5 ? 'present' : 'absent'
+      const autoReason = autoState === 'present' ? 'observed_participation' : 'no_evidence'
+      await syncAutomaticClassAttendance(
+        tx,
+        session.classId,
+        session.studentId,
+        autoState,
+        autoReason,
+        now,
+        `Automatic attendance at finalization (${deliveredCount}/${expectedCount} checks)`,
+      )
+    }
+
     return { sessionId: session.id, state: nextState, summary }
+  })
+}
+
+async function syncAutomaticClassAttendance(
+  tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0],
+  classId: string,
+  studentId: string,
+  nextState: 'present' | 'absent',
+  reasonCode: 'observed_participation' | 'no_evidence',
+  now: Date,
+  note: string,
+) {
+  const reg = await tx.liveClassRegistration.findUnique({
+    where: { classId_studentId: { classId, studentId } },
+    select: { id: true },
+  })
+  if (!reg) return
+
+  const existing = await tx.attendanceDecision.findUnique({
+    where: { registrationId: reg.id },
+  })
+  // Never overwrite a human mentor's manual review decision.
+  if (existing?.evidenceSource === 'mentor_review') return
+  if (existing && existing.state === nextState && existing.reasonCode === reasonCode) return
+
+  const expectedRevision = existing?.revision ?? 1
+  const nextRevision = expectedRevision + 1
+
+  const saved = existing
+    ? await tx.attendanceDecision.update({
+        where: { id: existing.id },
+        data: {
+          state: nextState,
+          evidenceSource: 'in_app_activity',
+          reasonCode,
+          revision: nextRevision,
+          decidedAt: now,
+        },
+      })
+    : await tx.attendanceDecision.create({
+        data: {
+          registrationId: reg.id,
+          classId,
+          studentId,
+          state: nextState,
+          evidenceSource: 'in_app_activity',
+          reasonCode,
+          revision: nextRevision,
+          decidedAt: now,
+        },
+      })
+
+  await tx.attendanceDecisionAudit.create({
+    data: {
+      decisionId: saved.id,
+      registrationId: reg.id,
+      previousState: existing?.state ?? null,
+      newState: nextState,
+      expectedRevision,
+      newRevision: nextRevision,
+      evidenceSource: 'in_app_activity',
+      reasonCode,
+      providerName: 'system_auto',
+      note,
+    },
   })
 }

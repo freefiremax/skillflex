@@ -12,16 +12,9 @@ import {
   effectiveLiveClassStatus,
   LIVE_CLASS_JOIN_GRACE_MINUTES,
 } from '@skillflex/shared'
-import {
-  badRequest,
-  conflict,
-  currentMentorId,
-  currentStudentId,
-  currentUser,
-  forbidden,
-  notFound,
-  requireRole,
-} from '../../lib/auth.js'
+import { badRequest, conflict, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
+import { env } from '../../lib/env.js'
+import { finalizeActivitySessionById } from '../activity/service.js'
 
 function isMissingTableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
@@ -637,6 +630,18 @@ export async function liveRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string }
     const query = mentorAttendanceQuerySchema.parse(request.query ?? {})
     const cls = await ownedClass(id, mentorId)
+
+    // On serverless deploys, auto-finalize ended class sessions once grace passes
+    if (cls.endedAt && Date.now() >= cls.endedAt.getTime() + env.ACTIVITY_RECEIPT_GRACE_SECONDS * 1000) {
+      const unfinalized = await prisma.learningActivitySession.findMany({
+        where: { classId: id, state: { in: ['open', 'finalizing'] } },
+        select: { id: true },
+        take: 100,
+      })
+      for (const s of unfinalized) {
+        await finalizeActivitySessionById(s.id).catch(() => {})
+      }
+    }
 
     const registrations = await prisma.liveClassRegistration.findMany({
       where: { classId: id },
