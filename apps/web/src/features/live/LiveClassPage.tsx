@@ -307,14 +307,14 @@ export default function LiveClassPage() {
         <div className="master-2col">
           {/* Main Stage */}
           <div>
-            <LiveMediaStage
-              classId={cls.id}
-              role="student"
-              userName={me?.name ?? 'Student'}
-              title={cls.title}
-              hostName={cls.mentor.name}
-              extraControls={
-                <>
+            {!cls.joinUrl && joinedInApp ? (
+              <LiveMediaStage
+                classId={cls.id}
+                role="student"
+                userName={me?.name ?? 'Student'}
+                title={cls.title}
+                hostName={cls.mentor.name}
+                extraControls={
                   <button
                     type="button"
                     className="master-chip"
@@ -323,37 +323,56 @@ export default function LiveClassPage() {
                   >
                     <span style={{ display: 'block', fontSize: '20px' }}>👥</span> Roster
                   </button>
-                  {!cls.isRegistered ? (
-                    <button
-                      type="button"
-                      className="master-btn-primary"
-                      style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
-                      disabled={register.isPending || cls.isFull}
-                      onClick={() => register.mutate()}
-                    >
-                      {register.isPending
-                        ? 'Registering…'
-                        : cls.isFull
-                          ? 'Class full'
-                          : 'Register to join →'}
-                    </button>
-                  ) : cls.canJoin ? (
-                    <button
-                      type="button"
-                      className="master-btn-primary"
-                      style={{ gridColumn: 'span 2', justifyContent: 'center', padding: '12px' }}
-                      onClick={() => join.mutate()}
-                    >
-                      {cls.joinUrl
+                }
+              />
+            ) : (
+              <article className="master-card" style={{ padding: '24px', textAlign: 'center' }}>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--master-green)', marginBottom: '8px' }}>
+                  ◆ LIVE NOW
+                </div>
+                <h2 style={{ margin: '0 0 8px', fontSize: '22px', fontWeight: 800 }}>{cls.title}</h2>
+                <p style={{ color: 'var(--master-muted)', margin: '0 0 20px', fontSize: '14px' }}>
+                  Hosted by {cls.mentor.name} ·{' '}
+                  {cls.joinUrl
+                    ? 'External meeting room'
+                    : 'Join the lecture to view the mentor stream and record attendance'}
+                </p>
+
+                <ErrorNote error={register.error ?? join.error} />
+
+                {!cls.isRegistered ? (
+                  <button
+                    type="button"
+                    className="master-btn-primary"
+                    style={{ justifyContent: 'center', padding: '14px 24px', width: '100%' }}
+                    disabled={register.isPending || cls.isFull}
+                    onClick={() => register.mutate()}
+                  >
+                    {register.isPending
+                      ? 'Registering…'
+                      : cls.isFull
+                        ? 'Class full'
+                        : 'Register to join →'}
+                  </button>
+                ) : cls.canJoin ? (
+                  <button
+                    type="button"
+                    className="master-btn-primary"
+                    style={{ justifyContent: 'center', padding: '14px 24px', width: '100%' }}
+                    disabled={join.isPending}
+                    onClick={() => join.mutate()}
+                  >
+                    {join.isPending
+                      ? 'Joining…'
+                      : cls.joinUrl
                         ? 'Open Meeting Room →'
-                        : joinedInApp
-                          ? 'In Lecture Room ✓'
-                          : 'Join Lecture on SkillFlex →'}
-                    </button>
-                  ) : null}
-                </>
-              }
-            />
+                        : 'Join Lecture on SkillFlex →'}
+                  </button>
+                ) : (
+                  <Alert tone="info">{cls.joinBlockedReason ?? 'Joining is not open yet.'}</Alert>
+                )}
+              </article>
+            )}
           </div>
 
           {/* Sidebar (Participants & Chat) */}
@@ -376,7 +395,7 @@ export default function LiveClassPage() {
                   style={{ margin: 0, padding: '10px', border: 0, borderRadius: '10px' }}
                   onClick={() => setActiveSideTab('participants')}
                 >
-                  Participants ({cls.seatsTaken || 28})
+                  Participants ({cls.seatsTaken})
                 </button>
                 <button
                   type="button"
