@@ -230,6 +230,7 @@ export default function MentorLivePage() {
   const [activeTab, setActiveTab] = useState<'scheduled' | 'recordings' | 'all'>('scheduled')
 
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [scheduleError, setScheduleError] = useState<string | null>(null)
   const [draft, setDraft] = useState<ClassDraft>(emptyDraft)
   const [saveRecording, setSaveRecording] = useState(true)
   const [editing, setEditing] = useState<{ id: string; draft: ClassDraft } | null>(null)
@@ -266,11 +267,45 @@ export default function MentorLivePage() {
   const create = useMutation({
     mutationFn: () => api.post<{ id: string }>('/live/classes', draftToPayload(draft)),
     onSuccess: async () => {
+      setScheduleError(null)
       setViewMode('list')
       setDraft(emptyDraft())
       await invalidate()
     },
   })
+
+  const openScheduleForm = () => {
+    setDraft(emptyDraft())
+    setScheduleError(null)
+    create.reset()
+    setViewMode('schedule')
+  }
+
+  const handleScheduleSubmit = () => {
+    setScheduleError(null)
+    if (draft.title.trim().length < 4) {
+      setScheduleError('Please enter a lecture title (at least 4 characters).')
+      return
+    }
+    const scheduled = new Date(draft.scheduledAt)
+    if (!Number.isFinite(scheduled.getTime())) {
+      setScheduleError('Please choose a valid date and time.')
+      return
+    }
+    if (scheduled.getTime() <= Date.now() - 60_000) {
+      setScheduleError('Please choose a date and time in the future.')
+      return
+    }
+    if (draft.joinUrl.trim()) {
+      try {
+        new URL(draft.joinUrl.trim())
+      } catch {
+        setScheduleError('External room link must be a valid URL (or leave it blank to host on SkillFlex).')
+        return
+      }
+    }
+    create.mutate()
+  }
 
   const update = useMutation({
     mutationFn: ({ id, draft: d }: { id: string; draft: ClassDraft }) =>
@@ -908,13 +943,16 @@ export default function MentorLivePage() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '12px' }}>
+            {scheduleError && <Alert tone="error">{scheduleError}</Alert>}
+            <ErrorNote error={create.error} />
+
+            <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
               <button
                 type="button"
                 className="master-btn-primary"
                 style={{ flex: 1, justifyContent: 'center' }}
-                disabled={create.isPending || draft.title.trim().length < 4}
-                onClick={() => create.mutate()}
+                disabled={create.isPending}
+                onClick={handleScheduleSubmit}
               >
                 {create.isPending ? 'Scheduling…' : '▣ Schedule lecture'}
               </button>
@@ -1021,7 +1059,7 @@ export default function MentorLivePage() {
             background: 'linear-gradient(135deg, var(--master-green), var(--master-green-dark))',
             boxShadow: '0 8px 24px rgba(30, 80, 60, 0.25)',
           }}
-          onClick={() => setViewMode('schedule')}
+          onClick={openScheduleForm}
         >
           ＋ Schedule Live Lecture
         </button>
@@ -1088,7 +1126,7 @@ export default function MentorLivePage() {
                 type="button"
                 className="master-chip"
                 style={{ padding: '10px 18px', fontWeight: 800 }}
-                onClick={() => setViewMode('schedule')}
+                onClick={openScheduleForm}
               >
                 ＋ Schedule now
               </button>
