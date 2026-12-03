@@ -25,18 +25,19 @@ function createSilentAudioTrack(): MediaStreamTrack | null {
 
 function RemoteVideoTile({
   stream,
-  label,
   isMain,
+  muted,
 }: {
   stream: MediaStream
-  label: string
   isMain?: boolean
+  muted?: boolean
 }) {
   const ref = useRef<HTMLVideoElement | null>(null)
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = stream
-    }
+    const el = ref.current
+    if (!el) return
+    el.srcObject = stream
+    void el.play().catch(() => {})
   }, [stream])
 
   return (
@@ -44,6 +45,7 @@ function RemoteVideoTile({
       ref={ref}
       autoPlay
       playsInline
+      muted={muted}
       style={{
         width: '100%',
         height: isMain ? '420px' : '150px',
@@ -74,6 +76,7 @@ export function LiveMediaStage(props: {
   const callsRef = useRef<Map<string, MediaConnection>>(new Map())
   const connsRef = useRef<Map<string, DataConnection>>(new Map())
   const namesRef = useRef<Map<string, string>>(new Map())
+  const retryTimerRef = useRef<number | null>(null)
 
   const [micOn, setMicOn] = useState(false)
   const [camOn, setCamOn] = useState(false)
@@ -99,33 +102,62 @@ export function LiveMediaStage(props: {
     return stream
   }, [])
 
+  const attachCallHandlers = useCallback(
+    (call: MediaConnection) => {
+      callsRef.current.set(call.peer, call)
+      call.on('stream', (remoteStream) => {
+        setRemotePeers((prev) => {
+          const label =
+            namesRef.current.get(call.peer) ?? (role === 'student' ? hostName : 'Student')
+          const filtered = prev.filter((p) => p.peerId !== call.peer)
+          return [...filtered, { peerId: call.peer, name: label, stream: remoteStream }]
+        })
+        setConnStatus('connected')
+      })
+      call.on('close', () => {
+        callsRef.current.delete(call.peer)
+        setRemotePeers((prev) => prev.filter((p) => p.peerId !== call.peer))
+      })
+    },
+    [hostName, role],
+  )
+
   const syncTracksToPeers = useCallback(() => {
     const outgoing = getOutgoingStream()
     const videoTrack = outgoing.getVideoTracks()[0] ?? null
     const audioTrack = outgoing.getAudioTracks()[0] ?? null
+    const peer = peerRef.current
 
-    for (const call of callsRef.current.values()) {
+    for (const [remotePeerId, call] of callsRef.current.entries()) {
       const pc = call.peerConnection
       if (!pc) continue
       const senders = pc.getSenders()
       const videoSender = senders.find((s) => s.track?.kind === 'video')
       const audioSender = senders.find((s) => s.track?.kind === 'audio')
 
-      if (videoSender && videoTrack) {
-        void videoSender.replaceTrack(videoTrack).catch(() => {})
-      } else if (videoTrack && !videoSender) {
-        try {
-          pc.addTrack(videoTrack, outgoing)
-        } catch {
-          // Ignore renegotiation errors on closed connections
-        }
-      }
-
       if (audioSender && audioTrack) {
         void audioSender.replaceTrack(audioTrack).catch(() => {})
       }
+
+      if (videoSender && videoTrack) {
+        void videoSender.replaceTrack(videoTrack).catch(() => {})
+      } else if (videoTrack && !videoSender && peer && role === 'mentor') {
+        // Re-call student so WebRTC negotiates the newly enabled video track
+        const newCall = peer.call(remotePeerId, outgoing, { metadata: { name: hostName } })
+        if (newCall) attachCallHandlers(newCall)
+      }
     }
-  }, [getOutgoingStream])
+
+    // If mentor has connected data peers with no active media call yet, call them now
+    if (peer && role === 'mentor' && videoTrack) {
+      for (const remotePeerId of connsRef.current.keys()) {
+        if (!callsRef.current.has(remotePeerId)) {
+          const newCall = peer.call(remotePeerId, outgoing, { metadata: { name: hostName } })
+          if (newCall) attachCallHandlers(newCall)
+        }
+      }
+    }
+  }, [attachCallHandlers, getOutgoingStream, hostName, role])
 
   const attachLocalPreview = useCallback(() => {
     if (!localVideoRef.current) return
@@ -141,7 +173,6 @@ export function LiveMediaStage(props: {
     attachLocalPreview()
   }, [camOn, screenOn, attachLocalPreview])
 
-  // Auto-enable mentor camera + mic on entering the live room
   useEffect(() => {
     let active = true
 
@@ -163,48 +194,48 @@ export function LiveMediaStage(props: {
         }
       }
 
-      const peer = new Peer(role === 'mentor' ? hostPeerId : undefined as unknown as string, {
+      if (!active) return
+
+      const peer = new Peer(role === 'mentor' ? hostPeerId : (undefined as unknown as string), {
         config: {
           iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'stun:stun2.l.google.com:19302' },
           ],
         },
       })
       peerRef.current = peer
 
-      const attachCall = (call: MediaConnection) => {
-        callsRef.current.set(call.peer, call)
-        call.on('stream', (remoteStream) => {
-          setRemotePeers((prev) => {
-            const label =
-              namesRef.current.get(call.peer) ?? (role === 'student' ? hostName : 'Student')
-            const filtered = prev.filter((p) => p.peerId !== call.peer)
-            return [...filtered, { peerId: call.peer, name: label, stream: remoteStream }]
-          })
-          setConnStatus('connected')
+      const connectStudentToHost = () => {
+        if (!active || role !== 'student' || peer.destroyed) return
+        if (callsRef.current.has(hostPeerId)) return
+
+        setConnStatus('waiting')
+        const conn = peer.connect(hostPeerId, { metadata: { name: userName } })
+        connsRef.current.set(hostPeerId, conn)
+        conn.on('open', () => {
+          conn.send({ type: 'hello', name: userName })
         })
-        call.on('close', () => {
-          callsRef.current.delete(call.peer)
-          setRemotePeers((prev) => prev.filter((p) => p.peerId !== call.peer))
+
+        const call = peer.call(hostPeerId, getOutgoingStream(), {
+          metadata: { name: userName },
         })
+        if (call) attachCallHandlers(call)
       }
 
       peer.on('open', () => {
         if (!active) return
         if (role === 'mentor') {
           setConnStatus('connected')
+          syncTracksToPeers()
         } else {
-          setConnStatus('waiting')
-          const conn = peer.connect(hostPeerId, { metadata: { name: userName } })
-          connsRef.current.set(hostPeerId, conn)
-          conn.on('open', () => {
-            conn.send({ type: 'hello', name: userName })
-          })
-          const call = peer.call(hostPeerId, getOutgoingStream(), {
-            metadata: { name: userName },
-          })
-          if (call) attachCall(call)
+          connectStudentToHost()
+          retryTimerRef.current = window.setInterval(() => {
+            if (!callsRef.current.has(hostPeerId)) {
+              connectStudentToHost()
+            }
+          }, 4000)
         }
       })
 
@@ -229,12 +260,15 @@ export function LiveMediaStage(props: {
             : undefined
         if (metaName) namesRef.current.set(call.peer, metaName)
         call.answer(getOutgoingStream())
-        attachCall(call)
+        attachCallHandlers(call)
       })
 
       peer.on('error', () => {
         if (!active) return
-        if (role === 'student') setConnStatus('waiting')
+        if (role === 'student') {
+          callsRef.current.delete(hostPeerId)
+          setConnStatus('waiting')
+        }
       })
     }
 
@@ -242,6 +276,10 @@ export function LiveMediaStage(props: {
 
     return () => {
       active = false
+      if (retryTimerRef.current) {
+        window.clearInterval(retryTimerRef.current)
+        retryTimerRef.current = null
+      }
       for (const call of callsRef.current.values()) call.close()
       callsRef.current.clear()
       for (const conn of connsRef.current.values()) conn.close()
@@ -253,7 +291,7 @@ export function LiveMediaStage(props: {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
       screenStreamRef.current = null
     }
-  }, [classId, hostName, hostPeerId, role, userName, getOutgoingStream])
+  }, [attachCallHandlers, classId, hostName, hostPeerId, role, userName, getOutgoingStream, syncTracksToPeers])
 
   const toggleMic = async () => {
     setMediaError(null)
@@ -369,7 +407,7 @@ export function LiveMediaStage(props: {
         }}
       >
         {role === 'student' && mentorRemote ? (
-          <RemoteVideoTile stream={mentorRemote.stream} label={hostName} isMain />
+          <RemoteVideoTile stream={mentorRemote.stream} isMain />
         ) : showLocalMain ? (
           <video
             ref={localVideoRef}
@@ -438,7 +476,7 @@ export function LiveMediaStage(props: {
         >
           {remotePeers.map((p) => (
             <div key={p.peerId} style={{ position: 'relative' }}>
-              <RemoteVideoTile stream={p.stream} label={p.name} />
+              <RemoteVideoTile stream={p.stream} />
               <span
                 style={{
                   position: 'absolute',
@@ -504,21 +542,23 @@ export function LiveMediaStage(props: {
           {camOn ? 'Cam On' : 'Cam Off'}
         </button>
 
-        <button
-          type="button"
-          className="master-chip"
-          style={{
-            textAlign: 'center',
-            padding: '12px 6px',
-            background: screenOn ? '#e5f7ee' : undefined,
-            borderColor: screenOn ? 'var(--master-green)' : undefined,
-            fontWeight: screenOn ? 800 : undefined,
-          }}
-          onClick={() => void toggleScreen()}
-        >
-          <span style={{ display: 'block', fontSize: '20px' }}>▱</span>
-          {screenOn ? 'Stop Share' : 'Share Screen'}
-        </button>
+        {role === 'mentor' && (
+          <button
+            type="button"
+            className="master-chip"
+            style={{
+              textAlign: 'center',
+              padding: '12px 6px',
+              background: screenOn ? '#e5f7ee' : undefined,
+              borderColor: screenOn ? 'var(--master-green)' : undefined,
+              fontWeight: screenOn ? 800 : undefined,
+            }}
+            onClick={() => void toggleScreen()}
+          >
+            <span style={{ display: 'block', fontSize: '20px' }}>▱</span>
+            {screenOn ? 'Stop Share' : 'Share Screen'}
+          </button>
+        )}
 
         {extraControls}
       </div>
