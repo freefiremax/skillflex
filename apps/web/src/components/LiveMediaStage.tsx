@@ -33,28 +33,61 @@ function RemoteVideoTile({
   muted?: boolean
 }) {
   const ref = useRef<HTMLVideoElement | null>(null)
+  const [autoplayMuted, setAutoplayMuted] = useState(false)
+
   useEffect(() => {
     const el = ref.current
     if (!el) return
     el.srcObject = stream
-    void el.play().catch(() => {})
-  }, [stream])
+    el.muted = Boolean(muted)
+    void el.play().catch(() => {
+      // Browsers block unmuted autoplay before a user gesture; mute so video renders immediately
+      el.muted = true
+      setAutoplayMuted(true)
+      void el.play().catch(() => {})
+    })
+  }, [stream, muted])
 
   return (
-    <video
-      ref={ref}
-      autoPlay
-      playsInline
-      muted={muted}
-      style={{
-        width: '100%',
-        height: isMain ? '420px' : '150px',
-        objectFit: isMain ? 'contain' : 'cover',
-        display: 'block',
-        background: '#0f172a',
-        borderRadius: isMain ? 0 : '14px',
-      }}
-    />
+    <div style={{ position: 'relative' }}>
+      <video
+        ref={ref}
+        autoPlay
+        playsInline
+        muted={muted || autoplayMuted}
+        style={{
+          width: '100%',
+          height: isMain ? '420px' : '150px',
+          objectFit: isMain ? 'contain' : 'cover',
+          display: 'block',
+          background: '#0f172a',
+          borderRadius: isMain ? 0 : '14px',
+        }}
+      />
+      {autoplayMuted && (
+        <button
+          type="button"
+          className="master-btn-primary"
+          style={{
+            position: 'absolute',
+            right: '16px',
+            bottom: '16px',
+            padding: '8px 14px',
+            fontSize: '13px',
+            zIndex: 2,
+          }}
+          onClick={() => {
+            if (ref.current) {
+              ref.current.muted = false
+              void ref.current.play().catch(() => {})
+            }
+            setAutoplayMuted(false)
+          }}
+        >
+          🔊 Unmute audio
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -82,7 +115,7 @@ export function LiveMediaStage(props: {
   const [camOn, setCamOn] = useState(false)
   const [screenOn, setScreenOn] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
-  const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'waiting'>('connecting')
+  const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'waiting' | 'ice_failed'>('connecting')
   const [remotePeers, setRemotePeers] = useState<RemotePeerView[]>([])
 
   const getOutgoingStream = useCallback((): MediaStream => {
@@ -105,6 +138,14 @@ export function LiveMediaStage(props: {
   const attachCallHandlers = useCallback(
     (call: MediaConnection) => {
       callsRef.current.set(call.peer, call)
+      const pc = call.peerConnection
+      if (pc) {
+        pc.addEventListener('iceconnectionstatechange', () => {
+          if (pc.iceConnectionState === 'failed') {
+            setConnStatus('ice_failed')
+          }
+        })
+      }
       call.on('stream', (remoteStream) => {
         setRemotePeers((prev) => {
           const label =
@@ -142,13 +183,11 @@ export function LiveMediaStage(props: {
       if (videoSender && videoTrack) {
         void videoSender.replaceTrack(videoTrack).catch(() => {})
       } else if (videoTrack && !videoSender && peer && role === 'mentor') {
-        // Re-call student so WebRTC negotiates the newly enabled video track
         const newCall = peer.call(remotePeerId, outgoing, { metadata: { name: hostName } })
         if (newCall) attachCallHandlers(newCall)
       }
     }
 
-    // If mentor has connected data peers with no active media call yet, call them now
     if (peer && role === 'mentor' && videoTrack) {
       for (const remotePeerId of connsRef.current.keys()) {
         if (!callsRef.current.has(remotePeerId)) {
@@ -176,32 +215,14 @@ export function LiveMediaStage(props: {
   useEffect(() => {
     let active = true
 
-    async function initMediaAndPeer() {
-      if (role === 'mentor') {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-          if (!active) {
-            stream.getTracks().forEach((t) => t.stop())
-            return
-          }
-          localStreamRef.current = stream
-          setCamOn(stream.getVideoTracks().some((t) => t.enabled))
-          setMicOn(stream.getAudioTracks().some((t) => t.enabled))
-        } catch {
-          setMediaError(
-            'Camera/microphone permission was not granted. Use the Mic/Cam buttons below to enable.',
-          )
-        }
-      }
-
+    const createPeerInstance = () => {
       if (!active) return
-
       const peer = new Peer(role === 'mentor' ? hostPeerId : (undefined as unknown as string), {
         config: {
           iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
-            { urls: 'stun:stun2.l.google.com:19302' },
+            { urls: 'stun:stun.cloudflare.com:3478' },
           ],
         },
       })
@@ -231,11 +252,18 @@ export function LiveMediaStage(props: {
           syncTracksToPeers()
         } else {
           connectStudentToHost()
+          if (retryTimerRef.current) window.clearInterval(retryTimerRef.current)
           retryTimerRef.current = window.setInterval(() => {
             if (!callsRef.current.has(hostPeerId)) {
               connectStudentToHost()
             }
-          }, 4000)
+          }, 3000)
+        }
+      })
+
+      peer.on('disconnected', () => {
+        if (active && !peer.destroyed) {
+          peer.reconnect()
         }
       })
 
@@ -263,13 +291,43 @@ export function LiveMediaStage(props: {
         attachCallHandlers(call)
       })
 
-      peer.on('error', () => {
+      peer.on('error', (err) => {
         if (!active) return
+        const errType = (err as { type?: string }).type
+        if (role === 'mentor' && errType === 'unavailable-id') {
+          // Previous mentor tab socket is still expiring on signaling server; retry shortly
+          peer.destroy()
+          window.setTimeout(() => {
+            if (active) createPeerInstance()
+          }, 2500)
+          return
+        }
         if (role === 'student') {
           callsRef.current.delete(hostPeerId)
           setConnStatus('waiting')
         }
       })
+    }
+
+    async function initMediaAndPeer() {
+      if (role === 'mentor') {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+          if (!active) {
+            stream.getTracks().forEach((t) => t.stop())
+            return
+          }
+          localStreamRef.current = stream
+          setCamOn(stream.getVideoTracks().some((t) => t.enabled))
+          setMicOn(stream.getAudioTracks().some((t) => t.enabled))
+        } catch {
+          setMediaError(
+            'Camera/microphone permission was not granted. Use the Mic/Cam buttons below to enable.',
+          )
+        }
+      }
+
+      if (active) createPeerInstance()
     }
 
     void initMediaAndPeer()
@@ -383,17 +441,22 @@ export function LiveMediaStage(props: {
   const mentorRemote = role === 'student' ? remotePeers.find((p) => p.peerId === hostPeerId) : null
   const showLocalMain = role === 'mentor' && (camOn || screenOn)
 
+  const statusLabel =
+    connStatus === 'connected'
+      ? role === 'mentor'
+        ? `Live room ready · ${remotePeers.length} connected`
+        : 'Connected to mentor stream'
+      : connStatus === 'ice_failed'
+        ? 'Network blocked P2P video — use an external room link or TURN server'
+        : role === 'mentor'
+          ? 'Connecting live room...'
+          : 'Waiting for mentor video...'
+
   return (
     <article className="master-card" style={{ padding: '16px' }}>
       <div className="row-between wrap" style={{ marginBottom: '10px', gap: '8px' }}>
-        <Pill tone={connStatus === 'connected' ? 'ok' : 'warn'}>
-          {connStatus === 'connected'
-            ? role === 'mentor'
-              ? `Live room ready · ${remotePeers.length} connected`
-              : 'Connected to mentor stream'
-            : role === 'mentor'
-              ? 'Connecting live room...'
-              : 'Waiting for mentor video...'}
+        <Pill tone={connStatus === 'connected' ? 'ok' : connStatus === 'ice_failed' ? 'danger' : 'warn'}>
+          {statusLabel}
         </Pill>
         <span className="tiny faint">SkillFlex Live Meet</span>
       </div>
