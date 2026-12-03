@@ -8,11 +8,17 @@ import { currentStudentId, currentUser, requireRole } from '../../lib/auth.js'
 import {
   finishLessonActivitySession,
   getActivitySessionStatus,
+  getStudentStreakAndAttendance,
   openOrResumeActivitySession,
   submitActivityCheckpoints,
 } from './service.js'
 
 export async function activityRoutes(app: FastifyInstance) {
+  app.get('/me', { preHandler: requireRole('student') }, async (request) => {
+    const studentId = currentStudentId(request)
+    return getStudentStreakAndAttendance(studentId)
+  })
+
   app.post(
     '/sessions',
     {

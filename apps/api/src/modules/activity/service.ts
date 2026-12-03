@@ -768,3 +768,149 @@ async function syncAutomaticClassAttendance(
     },
   })
 }
+
+function toIstDayKey(date: Date): string {
+  const istMs = date.getTime() + 330 * 60_000
+  return new Date(istMs).toISOString().slice(0, 10)
+}
+
+export async function getStudentStreakAndAttendance(studentId: string) {
+  const [checkpoints, presentDecisions, submissions, battles, drills, registrations, sessions] =
+    await Promise.all([
+      prisma.activityCheckpoint.findMany({
+        where: { session: { studentId } },
+        select: { receivedAt: true },
+        orderBy: { receivedAt: 'desc' },
+        take: 1000,
+      }),
+      prisma.attendanceDecision.findMany({
+        where: { studentId, state: 'present' },
+        select: { decidedAt: true, updatedAt: true },
+      }),
+      prisma.submission.findMany({
+        where: { studentId },
+        select: { submittedAt: true },
+        orderBy: { submittedAt: 'desc' },
+        take: 365,
+      }),
+      prisma.battleAttempt.findMany({
+        where: { studentId },
+        select: { createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 365,
+      }),
+      prisma.pronunciationAttempt.findMany({
+        where: { studentId },
+        select: { createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 365,
+      }),
+      prisma.liveClassRegistration.findMany({
+        where: { studentId },
+        include: {
+          liveClass: {
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              scheduledAt: true,
+              durationMinutes: true,
+              joinUrl: true,
+            },
+          },
+          attendanceDecision: true,
+        },
+        orderBy: { liveClass: { scheduledAt: 'desc' } },
+        take: 100,
+      }),
+      prisma.learningActivitySession.findMany({
+        where: { studentId, classId: { not: null } },
+        include: { summary: true },
+      }),
+    ])
+
+  const daySet = new Set<string>()
+  for (const c of checkpoints) daySet.add(toIstDayKey(c.receivedAt))
+  for (const d of presentDecisions) daySet.add(toIstDayKey(d.decidedAt ?? d.updatedAt))
+  for (const s of submissions) {
+    if (s.submittedAt) daySet.add(toIstDayKey(s.submittedAt))
+  }
+  for (const b of battles) daySet.add(toIstDayKey(b.createdAt))
+  for (const p of drills) daySet.add(toIstDayKey(p.createdAt))
+
+  const sortedDays = [...daySet].sort()
+  const now = new Date()
+  const todayKey = toIstDayKey(now)
+  const yesterdayKey = toIstDayKey(new Date(now.getTime() - 24 * 60 * 60_000))
+  const activeToday = daySet.has(todayKey)
+
+  let longestDays = 0
+  let run = 0
+  let prevTime: number | null = null
+  for (const key of sortedDays) {
+    const t = new Date(`${key}T00:00:00.000Z`).getTime()
+    if (prevTime !== null && t - prevTime === 24 * 60 * 60_000) {
+      run += 1
+    } else {
+      run = 1
+    }
+    if (run > longestDays) longestDays = run
+    prevTime = t
+  }
+
+  let currentDays = 0
+  let cursorKey = activeToday ? todayKey : daySet.has(yesterdayKey) ? yesterdayKey : null
+  while (cursorKey && daySet.has(cursorKey)) {
+    currentDays += 1
+    const prevMs = new Date(`${cursorKey}T00:00:00.000Z`).getTime() - 24 * 60 * 60_000
+    cursorKey = new Date(prevMs).toISOString().slice(0, 10)
+  }
+
+  const last7Days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(now.getTime() - (6 - i) * 24 * 60 * 60_000)
+    const key = toIstDayKey(d)
+    return { date: key, active: daySet.has(key) }
+  })
+
+  const sessionByClass = new Map(sessions.map((s) => [s.classId, s]))
+
+  const lectureAttendance = registrations.map((reg) => {
+    const session = sessionByClass.get(reg.classId)
+    const summary = session?.summary
+    const decision = reg.attendanceDecision
+    return {
+      classId: reg.liveClass.id,
+      title: reg.liveClass.title,
+      classStatus: effectiveLiveClassStatus(reg.liveClass),
+      scheduledAt: reg.liveClass.scheduledAt.toISOString(),
+      durationMinutes: reg.liveClass.durationMinutes,
+      isInApp: !reg.liveClass.joinUrl,
+      meetingLinkOpenedAt: reg.attendedAt ? reg.attendedAt.toISOString() : null,
+      decisionState: decision?.state ?? 'pending_review',
+      evidenceSource:
+        decision?.evidenceSource ??
+        (reg.attendedAt ? 'meeting_link_opened' : 'in_app_activity'),
+      reasonCode: decision?.reasonCode ?? 'no_evidence',
+      decidedAt: decision?.decidedAt ? decision.decidedAt.toISOString() : null,
+      activitySummary: summary
+        ? {
+            expectedCount: summary.expectedCount,
+            deliveredCount: summary.deliveredCount,
+            observedCount: summary.observedCount,
+            unconfirmedCount: summary.unconfirmedCount,
+          }
+        : null,
+    }
+  })
+
+  return {
+    streak: {
+      currentDays,
+      longestDays,
+      activeToday,
+      totalActiveDays: daySet.size,
+      last7Days,
+    },
+    lectureAttendance,
+  }
+}
