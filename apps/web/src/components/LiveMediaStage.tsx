@@ -23,6 +23,25 @@ function createSilentAudioTrack(): MediaStreamTrack | null {
   }
 }
 
+function createBlankVideoTrack(): MediaStreamTrack | null {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2
+    canvas.height = 2
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      ctx.fillStyle = '#0f172a'
+      ctx.fillRect(0, 0, 2, 2)
+    }
+    const stream = canvas.captureStream(1)
+    const track = stream.getVideoTracks()[0]
+    if (track) track.enabled = false
+    return track ?? null
+  } catch {
+    return null
+  }
+}
+
 function RemoteVideoTile({
   stream,
   isMain,
@@ -123,7 +142,12 @@ export function LiveMediaStage(props: {
     const screenVideo = screenStreamRef.current?.getVideoTracks()[0]
     const camVideo = localStreamRef.current?.getVideoTracks().find((t) => t.enabled)
     const videoTrack = screenVideo ?? camVideo
-    if (videoTrack) stream.addTrack(videoTrack)
+    if (videoTrack) {
+      stream.addTrack(videoTrack)
+    } else {
+      const blank = createBlankVideoTrack()
+      if (blank) stream.addTrack(blank)
+    }
 
     const audioTrack = localStreamRef.current?.getAudioTracks().find((t) => t.enabled)
     if (audioTrack) {
