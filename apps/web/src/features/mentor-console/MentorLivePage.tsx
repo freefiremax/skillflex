@@ -1435,7 +1435,7 @@ function MentorClassCard({
           {cls.seatsTaken} / {cls.capacity} registered
         </Pill>
         {cls.hasRecording && <Pill tone="brand">Recording in library</Pill>}
-        {!cls.joinUrl && canStart && <Pill tone="warn">No room link</Pill>}
+        {!cls.joinUrl && canStart && <Pill tone="ok">In-app lecture</Pill>}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -1443,9 +1443,8 @@ function MentorClassCard({
           <button
             type="button"
             className="btn btn-record btn-sm"
-            disabled={busy || !cls.joinUrl}
+            disabled={busy}
             onClick={() => onAction('start')}
-            title={cls.joinUrl ? undefined : 'Add a room link first'}
           >
             Start lecture
           </button>
