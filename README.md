@@ -28,6 +28,9 @@
 
 ---
 
+<img width="15620" height="5760" alt="freefiremax-skillflex-diagram" src="https://github.com/user-attachments/assets/a08092f0-ff93-4d71-91dc-9a8314188ef3" />
+
+
 ## 🎯 The Problem
 
 College students are often given soft-skills content, workshops, and generic assessments — but **learning content alone does not build communication skills**.
