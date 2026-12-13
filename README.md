@@ -15,7 +15,7 @@
   ·
   <a href="PROJECT_OVERVIEW.md">📋 Project Overview</a>
 </p>
-
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/freefiremax/skillflex?utm_source=readme&utm_medium=badge)
 <p align="center">
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111" alt="React 19">
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
