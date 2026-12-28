@@ -1,0 +1,40 @@
+-- Run as a complete file in a fresh staging session. Never apply as a migration.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '12s';
+LOCK TABLE public.mentor_profiles IN ACCESS EXCLUSIVE MODE NOWAIT;
+DO $guard$
+BEGIN
+ IF current_user <> 'postgres' OR current_database() <> 'postgres'
+    OR to_regclass('public.auth_limits') IS NOT NULL
+    OR to_regclass('public."auth_limits_expiresAt_idx"') IS NOT NULL
+    OR EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.mentor_profiles'::regclass AND attname='isVerified' AND NOT attisdropped)
+    OR NOT EXISTS (SELECT FROM pg_class WHERE oid='public.mentor_profiles'::regclass AND relrowsecurity)
+    OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('anon','authenticated') AND has_table_privilege(oid,'public.mentor_profiles','SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))
+ THEN RAISE EXCEPTION 'Unexpected initial staging state'; END IF;
+END $guard$;
+SAVEPOINT before_rehearsal;
+\ir ../../add-mentor-verification.sql
+\ir ../../add-auth-limits.sql
+
+INSERT INTO public.auth_limits (key,attempts,"expiresAt") VALUES ('phase01-staging-rollback-only',1,now()+interval '5 minutes')
+ON CONFLICT (key) DO UPDATE SET attempts=auth_limits.attempts+1;
+\ir ../../add-mentor-verification.sql
+\ir ../../add-auth-limits.sql
+
+DO $check$
+BEGIN
+ IF EXISTS (SELECT FROM public.mentor_profiles WHERE "isVerified" IS DISTINCT FROM false)
+    OR NOT EXISTS (SELECT FROM public.auth_limits WHERE key='phase01-staging-rollback-only' AND attempts=1)
+    OR NOT EXISTS (SELECT FROM pg_class WHERE oid='public.auth_limits'::regclass AND relrowsecurity)
+    OR NOT EXISTS (SELECT FROM pg_index WHERE indrelid='public.auth_limits'::regclass AND indexrelid='public."auth_limits_expiresAt_idx"'::regclass AND indisvalid)
+    OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('anon','authenticated') AND (has_table_privilege(oid,'public.auth_limits','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_column_privilege(oid,'public.mentor_profiles','isVerified','UPDATE')))
+ THEN RAISE EXCEPTION 'Rehearsal verification failed'; END IF;
+END $check$;
+ROLLBACK TO SAVEPOINT before_rehearsal;
+SELECT count(*) AS mentor_count, to_regclass('public.auth_limits') IS NULL AS counters_rolled_back,
+to_regclass('public."auth_limits_expiresAt_idx"') IS NULL AS index_rolled_back,
+NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.mentor_profiles'::regclass AND attname='isVerified' AND NOT attisdropped) AS flag_rolled_back
+FROM public.mentor_profiles;
+ROLLBACK;

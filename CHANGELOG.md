@@ -1,5 +1,66 @@
 # SkillFlex — build record
 
+## 2026-12-28 — Phase 01 staging step 3 and integration review
+
+Restricted Supabase staging client grants, enabled RLS on all baseline tables and restored battle_attempts and support_messages. A rolled-back synthetic backend check passed. Rehearsed both application migrations twice and rolled them back. The original counts remained at 315 rows in total. See the [staging SQL and evidence](packages/db/prisma/staging/phase-01/README.md). Verify managed recovery and actual API credentials before considering a permanent cutover.
+
+Rechecked the patch against 26a7135. Added the read-only preflight, rollback checks and historical staging SQL. Disabled Vercel Git deployment for the Phase 01 review branch. Reran the 24 application tests, the isolated legacy migration test and workspace type checks successfully. No database tests skipped. The earlier production bundle, Cloudflare, browser and audit results are recorded separately in the [integration report](docs/phase-01-security.md). Merge and deployment remain on hold.
+
+## 2026-12-25 21:52 IST — Phase 01 staging step 2, hosted inspection
+
+Verified skillflex-staging through Supabase using read-only metadata and advisor checks. PostgreSQL 17.6 has all seven core tables. Two of the 31 legacy tables are absent. The Phase 01 column and counter table do not yet exist. Both client roles can read and write 24 tables without row-level security and hold TRUNCATE on all 29. Hold migrations pending access and recovery review. [Full inspection and next action](docs/phase-01-security.md#3-migrations-and-recovery). No application records or production projects were accessed and no hosted changes were made.
+
+## 2026-12-25 08:39 IST — Phase 01 staging step 1, local database rehearsal
+
+A fresh socket-only PostgreSQL 19 instance passed the existing migration test after correcting the local socket location. A frozen synthetic baseline and two disposable clones verified timeout and second-script rollback, committed changes under a non-superuser owner, data preservation across 31 tables, repeat application and recovery. A separate API role required a role-specific RLS policy alongside DML grants. The real Prisma limiter passed with that local policy. No hosted credentials, sanitized snapshot or production access were used. The test instance is stopped. [Rehearsal details and access requirements](docs/phase-01-security.md#3-migrations-and-recovery). Hosted verification remains pending.
+
+## 2026-12-25 06:03 IST — Phase 01 integration review
+
+Phase 01 remains PARTIAL on main at 26a7135. Reviewed the initial 30 modified and 10 new files. The integration pass adds eight modified paths and two test files. No commit, push, PR, merge, deployment, production data access or real account action.
+
+- Patched all eight high and two moderate production entries, including Fastify, fast-uri, semver, Zod, React Router and scoped Prisma configuration overrides. Fixed nine additional toolchain entries including Vite, concurrently and Wrangler. Clean npm ci, production and full audits passed with zero findings. No forced fix.
+- Hardened both SQL scripts against incompatible existing definitions and revoked public and Supabase client counter privileges. Added legacy fixture, rollback, conflict, recovery, RLS and repeat-application tests. Enforced explicit matching test database settings for attendance.
+- Required exact HTTPS hosted origins, removed unsafe environment fallbacks and suppressed raw provider, database and startup details. Fixed Worker binding order and non-file module startup, limited Worker input to 1 MiB, tightened proxy address handling, Vite storage exclusions and Git ignores. Protected retention against invalid paths and wrong providers, and cleaned interrupted local streams.
+- All 24 application tests and the separate migration test passed without skips on isolated PostgreSQL 19. Confirmed cross-college review, loss of access after switching, actual local grant expiry and shared defaults across two processes. TypeScript, production build, simulated Chromium learning flow, Cloudflare build and Wrangler dry run passed. Local workerd initially failed during environment discovery. After correction it and the bundled Vercel handler returned generic 500s when secrets were absent. Zod annotation and large JS chunk warnings remain.
+- Validated the read-only inventory query locally. The export passed git apply --check and reproduced all 50 proposed files against temporary base copies. Updated [integration evidence and recovery procedures](docs/phase-01-security.md), deployment guidance, project memory and the proposed PR. Next action is approval for an isolated staging snapshot rehearsal. Hosted account, storage, database, scheduler and ingress evidence remains outstanding.
+
+
+## 2026-12-25 05:35 IST — Phase 01 / 01-F — Security review and handoff
+
+Recorded the control matrix, modified paths, repeatable database checks, dependency results and release blockers in docs/phase-01-security.md. Updated README, data model, DPDP and Cloudflare guidance and the five project memory files.
+
+Local review COMPLETE. Phase PARTIAL. npm run test:security passed 20/20 with zero skipped. Production build and Chromium retest passed. git diff --check passed. No live deployment. Base main 26a7135. Next step — Review packages/db/prisma/add-mentor-verification.sql and packages/db/prisma/add-auth-limits.sql before approved staging verification.
+
+## 2026-12-25 05:34 IST — Phase 01 / 01-E — Regression and integration checks
+
+Added tests/security.test.mjs and npm run test:security. Fixed fixture timing and concurrent checkpoint expectations without modifying attendance rules. Upgraded @fastify/jwt to 10.2.10, cleared cached links on auth changes, restricted reserved switch reasons, rechecked lecture visibility, and hardened development secret setup.
+
+PARTIAL. npm run test:security passed 20/20 with no skips. NODE_ENV=production npm run build, Chromium simulated recording through feedback and plan, and Wrangler dry run passed. npm audit --omit=dev reports 10 findings, down from 24. Live provider and edge tests pending. Base main 26a7135. Next step — Review git diff --check, complete the release matrix and leave staging pending.
+
+## 2026-12-25 05:27 IST — Phase 01 / 01-D — Authentication limits
+
+Added API auth/limits.ts, env validation, Worker client IP mapping and shared PostgreSQL counters in packages/db/prisma. Registration and login share a global cap with separate IP budgets. Account reservations precede bcrypt, including unknown addresses. Success releases one slot.
+
+IMPLEMENTED. Applied add-auth-limits.sql and postgres-hardening.sql in isolated Postgres. With AUTH_LOGIN_FAILURES=1 Fastify returned 401 then 429. Proxy deployment checks outstanding. Base main 26a7135. Next step — Run node --import tsx --test apps/api/src/modules/*/*.test.ts with isolated database settings.
+
+## 2026-12-25 05:25 IST — Phase 01 / 01-C — Retire unsigned webhook
+
+Removed POST /api/media/webhook from apps/api/src/modules/media/routes.ts. No active provider sends a required event. Unsigned, forged or repeated requests have no handler.
+
+COMPLETE for disabled integration. Two POST requests with Fastify inject returned 404. No provider signature or event verification claimed. Base main 26a7135. Next step — Add shared authentication throttling and rerun integration tests.
+
+## 2026-12-25 05:25 IST — Phase 01 / 01-B — Private recordings
+
+Replaced public static files and stored URL fallback with restricted delivery in API lib/media, media, feedback, curriculum, submissions and live modules. Removed @fastify/static from manifests. Checked private Supabase bucket and cloud object existence. Production refuses local storage or published R2 settings.
+
+IMPLEMENTED. npm run typecheck and git diff --check passed. Activity rerun 7/8 uncovered a race in the test expectation for connected-only signals. Updated assertion to match the winning request. Live storage untested. Base main 26a7135. Next step — Confirm the retired webhook cannot mutate assets with app.inject.
+
+## 2026-12-25 05:23 IST — Phase 01 / 01-A — Identity and mentor approval
+
+Restricted signup and profile contracts in packages/shared/src/contracts, removed public admins in web auth, and gated mentor signup, directory, switching and JWT access in API auth and mentorship. Added default-deny mentor verification SQL/schema, trusted seed and activity fixtures under packages/db/prisma and apps/api/src/modules/activity.
+
+IMPLEMENTED. Baseline npm run build passed. Activity tests initially 6/8, then 8/8 via node --import tsx --test apps/api/src/modules/activity/*.test.ts with the partial unique index and current lecture date. Corrected a consent schema typecheck error. Full security tests pending. Base main 26a7135. Next step — Restrict media access, then rerun npm run typecheck.
+
 Every change, why it was made, and what it touched. Newest first.
 
 This file exists so neither of us has to reconstruct a decision from a diff. Code

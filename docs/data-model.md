@@ -29,7 +29,7 @@ and `seatsUsed` is counted from `OrgMembership`, not from activity.
 ```
 User (role: student | mentor | college_admin | platform_admin)
  ├── StudentProfile (preferredLanguages: Json string[], cohortId, branch, year)
- └── MentorProfile  (languages, skills, maxActiveStudents, isAcceptingStudents)
+ └── MentorProfile  (languages, skills, maxActiveStudents, isAcceptingStudents, isVerified)
 ```
 
 `preferredLanguages` and `MentorProfile.languages` are the **matching
@@ -129,7 +129,7 @@ MediaAsset (provider, externalId, kind, status, ownerUserId, localPath,
 
 One table for lesson video, student submissions, and lecture recordings,
 distinguished by `kind`. `provider` records which backend holds the bytes, so a
-provider migration is per-row rather than all-or-nothing.
+provider change requires reconciling existing objects. A mismatched provider cannot mint links.
 
 `retentionUntil` is set **at creation time**, not by a later job — a row that
 never gets a retention date is a row that never gets deleted, and that is the
@@ -139,7 +139,7 @@ asset; the row survives (audit trail) with `localPath`/`playbackUrl` nulled and
 
 Video never streams through the API in production. See `MediaProvider` in
 `apps/api/src/lib/media.ts`: the browser gets a signed ticket, uploads straight
-to the provider, and the provider calls our webhook. `LocalMediaProvider` — the
+to the provider, then calls owner-authenticated completion. There is no active webhook. `LocalMediaProvider` — the
 only implementation that accepts bytes through the API — exists so the stack
 runs with no third-party account, and is explicitly dev-only.
 

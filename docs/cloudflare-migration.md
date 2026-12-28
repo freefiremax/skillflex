@@ -1,6 +1,6 @@
 # Cloudflare Deployment & Migration Guide
 
-This project has been migrated from Vercel to **Cloudflare Workers & Pages** (Cloudflare's unified architecture with static assets).
+The repository includes both Vercel and Cloudflare configurations. Confirm the approved target before changing bindings or deploying. The default Wrangler configuration names the main Worker and bucket. Use a separate staging Worker, database, keys and private bucket. Never run the deployment commands below as a build test.
 
 ---
 
@@ -8,8 +8,8 @@ This project has been migrated from Vercel to **Cloudflare Workers & Pages** (Cl
 
 - **Frontend (SPA)**: React 18 + Vite 6 built to `apps/web/dist`.
   - Hosted globally on Cloudflare edge CDN.
-  - SPA client routing handled via [`apps/web/public/_redirects`](file:///apps/web/public/_redirects) (`/* /index.html 200`) and Wrangler assets SPA configuration.
-- **Backend (API)**: Fastify 5 + Prisma 6 running in Cloudflare Workers via [`apps/api/src/cloudflare.ts`](file:///apps/api/src/cloudflare.ts).
+  - SPA fallback is configured in [wrangler.toml](../wrangler.toml).
+- **Backend (API)**: Fastify 5 + Prisma 6 running in Cloudflare Workers via [`apps/api/src/cloudflare.ts`](../apps/api/src/cloudflare.ts).
   - Uses Cloudflare `nodejs_compat` runtime.
   - Prisma connects to Postgres (Supabase) via `@prisma/adapter-pg` over Cloudflare TCP sockets (`cloudflare:sockets`).
   - Scheduled retention sweep runs natively via Cloudflare Cron Triggers (`0 3 * * *`), replacing Vercel Crons.
@@ -18,7 +18,7 @@ This project has been migrated from Vercel to **Cloudflare Workers & Pages** (Cl
 
 ## 1. Prerequisites
 
-1. Install Wrangler (already added to project `devDependencies`).
+1. Use Node 24 or Node 22.19+ with the locked Wrangler version installed by `npm ci`.
 2. Log in to your Cloudflare account:
    ```bash
    npx wrangler login
@@ -28,18 +28,19 @@ This project has been migrated from Vercel to **Cloudflare Workers & Pages** (Cl
 
 ## 2. Configure Cloudflare Secrets & Environment Variables
 
-Cloudflare keeps sensitive credentials separate from public code. Run the following commands to set each secret in your Cloudflare Worker:
+Configure `CORS_ORIGIN` with the exact HTTPS app origin and set `R2_BUCKET` to the isolated private bucket. Do this on the selected Worker. Keep `R2_PUBLIC_BASE_URL` unset. Cloudflare keeps sensitive credentials separate from public code. Run the following commands to set each secret in your Cloudflare Worker:
 
 ```bash
 # 1. Postgres Connection string (Supabase session pooler on port 5432)
 npx wrangler secret put DATABASE_URL
 
-# 2. JWT secret (at least 16 random characters)
+# 2. JWT secret (at least 32 random characters)
 npx wrangler secret put JWT_SECRET
 
-# 3. Supabase URL & Service Role Key (for private video uploads)
-npx wrangler secret put SUPABASE_URL
-npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+# 3. Private R2 bucket
+npx wrangler secret put R2_ACCOUNT_ID
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
 
 # 4. Optional: Shared secret for internal retention API
 npx wrangler secret put CRON_SECRET
@@ -48,7 +49,7 @@ npx wrangler secret put CRON_SECRET
 npx wrangler secret put SUPPORT_LLM_API_KEY
 ```
 
-> **Note:** Non-sensitive variables (`NODE_ENV`, `MEDIA_PROVIDER=supabase`, `SUPABASE_STORAGE_BUCKET=submissions`, `SUPPORT_LLM_MODEL`) are already configured in [`wrangler.toml`](file:///wrangler.toml).
+> [wrangler.toml](../wrangler.toml) selects R2. Review the [security rollout checks](phase-01-security.md) before deployment.
 
 ---
 
@@ -84,4 +85,4 @@ If you connect your GitHub repository directly to Cloudflare Pages / Workers in 
 - **Build command**: `npm run cloudflare-build`
 - **Build output directory**: `apps/web/dist`
 - **Root directory**: `/` (repo root)
-- **Environment variables**: Add `DATABASE_URL`, `JWT_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `MEDIA_PROVIDER=supabase`, `NODE_ENV=production` in the project settings.
+- A static Pages build alone does not run the API or cron. Route `/api/*` to the configured Worker. Scope secrets to that backend. For private Supabase storage, replace the R2 settings with `MEDIA_PROVIDER=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_STORAGE_BUCKET`. Verify the configured provider before cutover.

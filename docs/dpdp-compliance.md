@@ -113,18 +113,13 @@ Stated plainly because a compliance claim that overstates itself is a liability.
    "are you under 18?" and the server has no age field to check it against. Real
    verifiable parental consent needs a DOB on the register contract plus an
    out-of-band confirmation to the guardian's email — we send nothing to it.
-4. **The webhook is unauthenticated.** `POST /api/media/webhook` accepts any
-   caller. The handler says so in a comment; production must verify a provider
-   signature header before this is exposed.
+4. **Webhook retired.** No provider currently needs a callback. Upload completion requires the owner and a reserved object.
 5. **No breach-notification path.** Section 8(6) requires notifying the Board and
    affected principals. Nothing exists.
 6. **No encryption at rest for local dev storage.** `./storage` is plain files on
    disk. Acceptable for dev, not for anything real; a production provider gives
    encrypted storage and signed playback URLs.
-7. **Playback URLs are not signed.** With the local provider, `/media/...` is
-   served statically. Anyone with the path can fetch the file. Signed, expiring
-   URLs are a `MediaProvider` implementation detail — and the reason that
-   interface exists.
+7. **Playback grants expire.** Student recording links are valid for up to five minutes. Existing grants may remain usable after a switch. Verify private bucket settings before rollout.
 8. **No audit log of mentor access.** We do not record which mentor viewed which
    video when. For a product whose whole premise is "a human watches your video",
    that log is worth having on its own merits.
@@ -135,7 +130,4 @@ Stated plainly because a compliance claim that overstates itself is a liability.
 
 ## Before a real pilot
 
-In order of exposure: (4) webhook signature and (7) signed playback URLs, because
-they are unauthorised-access paths to student video. Then (1) erasure and (2)
-grievance redressal, which are the two the Act names most concretely. Then (9)
-residency, which is a decision rather than an implementation.
+Verify the [recording and deployment controls](phase-01-security.md), then address erasure, grievance redressal and residency with the responsible operators.
