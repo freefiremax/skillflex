@@ -3,7 +3,6 @@ import {
   LANGUAGE_LABELS,
   SUPPORTED_LANGUAGES,
   type Language,
-  type Role,
 } from '@skillflex/shared'
 import { useAuth } from '../../lib/auth'
 import { ErrorNote } from '../../components/ui'
@@ -13,13 +12,14 @@ type Mode = 'signin' | 'signup'
 export default function AuthPage() {
   const { signIn, signUp, authError } = useAuth()
   const [mode, setMode] = useState<Mode>('signin')
+  const [pending, setPending] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
-  const [role, setRole] = useState<Role>('student')
+  const [role, setRole] = useState<'student' | 'mentor'>('student')
   const [orgSlug, setOrgSlug] = useState('avcoe')
   const [languages, setLanguages] = useState<Language[]>(['en', 'hi'])
   const [consent, setConsent] = useState(false)
@@ -34,22 +34,28 @@ export default function AuthPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
+    setPending(false)
     setBusy(true)
     try {
       if (mode === 'signin') {
         await signIn(email, password)
       } else {
-        await signUp({
+        const status = await signUp({
           name,
           email,
           password,
           role,
           preferredLanguages: languages.length ? languages : ['en'],
-          ...(role === 'student' || role === 'college_admin' ? { orgSlug } : {}),
+          ...(role === 'student' ? { orgSlug } : {}),
           ...(role === 'student' ? { consentVideoRecording: consent } : {}),
           ...(isMinor && guardianName ? { guardianName } : {}),
           ...(isMinor && guardianEmail ? { guardianEmail } : {}),
         })
+        if (status === 'pending') {
+          setPending(true)
+          setPassword('')
+          setMode('signin')
+        }
       }
     } catch (err) {
       setError(err)
@@ -96,14 +102,13 @@ export default function AuthPage() {
 
             <div className="field">
               <label htmlFor="role">I am a</label>
-              <select id="role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+              <select id="role" value={role} onChange={(e) => setRole(e.target.value === 'mentor' ? 'mentor' : 'student')}>
                 <option value="student">Student</option>
                 <option value="mentor">Mentor</option>
-                <option value="college_admin">College / TPO admin</option>
               </select>
             </div>
 
-            {(role === 'student' || role === 'college_admin') && (
+            {(role === 'student') && (
               <div className="field">
                 <label htmlFor="org">College code</label>
                 <input id="org" value={orgSlug} onChange={(e) => setOrgSlug(e.target.value)} required />
@@ -217,6 +222,7 @@ export default function AuthPage() {
         {/* authError covers the case where a stored token fails to hydrate for a
             reason other than expiry — a down API, a bad deploy — which otherwise
             renders as an empty form and reads like a wrong password. */}
+        {pending && <p role="status">Application received. You can sign in after mentor approval.</p>}
         {error || authError ? (
           <div style={{ marginBottom: '0.9rem' }}><ErrorNote error={error ?? authError} /></div>
         ) : null}
@@ -226,7 +232,7 @@ export default function AuthPage() {
         </button>
       </form>
 
-      {mode === 'signin' && (
+      {import.meta.env.DEV && mode === 'signin' && (
         <div className="card card-tight" style={{ marginTop: '1rem' }}>
           <div className="tiny faint" style={{ marginBottom: '0.4rem' }}>
             Demo logins — password <span className="mono strong">password123</span>

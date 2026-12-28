@@ -1,6 +1,6 @@
-import { buildApp } from './app.js'
+import { isIP } from 'node:net'
+import type { buildApp } from './app.js'
 import { loadEnv } from './lib/env.js'
-import { purgeExpiredMedia } from './jobs/retention.js'
 
 export interface CloudflareEnv {
   ASSETS?: {
@@ -17,7 +17,8 @@ async function getApp(cfEnv?: Record<string, unknown>) {
     loadEnv(cfEnv)
   }
   if (!appPromise) {
-    appPromise = buildApp()
+    // Import the Prisma singleton only after Worker bindings select the pg adapter.
+    appPromise = import('./app.js').then(({ buildApp }) => buildApp())
     appPromise.catch(() => {
       appPromise = undefined
     })
@@ -27,10 +28,10 @@ async function getApp(cfEnv?: Record<string, unknown>) {
   return app
 }
 
-function redact(text: string): string {
-  return text
-    .replace(/(\/\/[^:/@\s]+):[^@\s]+@/g, '$1:***@')
-    .replace(/(sb_secret_|eyJ)[A-Za-z0-9._-]{8,}/g, '$1***')
+export function workerAddress(headers: Headers) {
+  // Same-zone Worker subrequests may supply their own x-real-ip.
+  const ip = headers.get('cf-connecting-ip')
+  return !headers.has('cf-worker') && ip && !ip.includes('%') && isIP(ip) ? ip : '127.0.0.1'
 }
 
 export default {
@@ -43,6 +44,20 @@ export default {
     }
 
     try {
+      // Bound the buffer before Fastify injection, including chunked bodies.
+      const reader = request.body?.getReader()
+      const chunks: Uint8Array[] = []
+      let bytes = 0
+      while (reader) {
+        const { done, value } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > 1_048_576) {
+          await reader.cancel().catch(() => {})
+          return Response.json({ error: { message: 'Request too large' } }, { status: 413 })
+        }
+        chunks.push(value)
+      }
       const app = await getApp(env)
 
       const headers: Record<string, string> = {}
@@ -50,19 +65,12 @@ export default {
         headers[key] = value
       })
 
-      let payload: Buffer | undefined
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        const buffer = await request.arrayBuffer()
-        if (buffer.byteLength > 0) {
-          payload = Buffer.from(buffer)
-        }
-      }
-
       const res = await app.inject({
+        remoteAddress: workerAddress(request.headers),
         method: request.method as any,
         url: url.pathname + url.search,
         headers,
-        payload,
+        payload: bytes ? Buffer.concat(chunks, bytes) : undefined,
       })
 
       const responseHeaders = new Headers()
@@ -74,20 +82,18 @@ export default {
         }
       }
 
-      return new Response(res.rawPayload, {
+      const noBody = request.method === 'HEAD' || [204, 205, 304].includes(res.statusCode)
+      return new Response(noBody ? null : res.rawPayload, {
         status: res.statusCode,
         headers: responseHeaders,
       })
-    } catch (err: any) {
-      console.error('[cloudflare] API error:', err)
-      const name = err && err.name ? err.name : 'Error'
-      const message = err && err.message ? String(err.message) : String(err)
-
+    } catch {
+      console.error('[cloudflare] API initialization or request failed')
       return new Response(
         JSON.stringify({
           error: {
             code: 'BOOT_FAILED',
-            message: redact(`${name}: ${message}`).slice(0, 600),
+            message: 'API unavailable',
           },
         }),
         {
@@ -102,10 +108,11 @@ export default {
     console.log('[cloudflare] Running scheduled retention sweep...')
     try {
       const app = await getApp(env)
+      const { purgeExpiredMedia } = await import('./jobs/retention.js')
       const purged = await purgeExpiredMedia(app.log)
       console.log(`[cloudflare] Retention sweep purged ${purged} expired assets.`)
-    } catch (err) {
-      console.error('[cloudflare] Retention sweep failed:', err)
+    } catch {
+      console.error('[cloudflare] Retention sweep failed')
     }
   },
 }

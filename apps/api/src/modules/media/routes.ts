@@ -1,9 +1,13 @@
+import { createReadStream } from 'node:fs'
+import { lstat } from 'node:fs/promises'
+import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '@skillflex/db'
+import { canReadMedia } from './access.js'
 import { z } from 'zod'
 import { MEDIA_KINDS, SUBMISSION_RETENTION_DAYS } from '@skillflex/shared'
 import { badRequest, currentUser, forbidden, notFound, requireAuth } from '../../lib/auth.js'
-import { mediaProvider, persistablePlaybackUrl, playableUrl } from '../../lib/media.js'
+import { expired, mediaProvider, playableUrl, validObject, validPlayback, validLocalPath } from '../../lib/media.js'
 
 /**
  * A student practice clip is capped at two minutes; a recorded lecture is hours.
@@ -21,12 +25,12 @@ const createMediaSchema = z.object({
    * to pick a file extension at reserve time, before any bytes exist.
    */
   contentType: z.string().max(120).optional(),
-})
+}).strict()
 
 const completeMediaSchema = z.object({
-  sizeBytes: z.number().int().positive().optional(),
+  sizeBytes: z.number().int().positive().max(2147483647).optional(),
   durationSeconds: z.number().int().min(1).max(MAX_DURATION_SECONDS).optional(),
-})
+}).strict()
 
 /**
  * Media lifecycle: reserve -> upload -> mark ready.
@@ -36,16 +40,18 @@ const completeMediaSchema = z.object({
  * direct upload route below exists only because the local dev provider has
  * nowhere else to put the file.
  *
- * `playbackUrl` in every response is minted fresh by playableUrl(). What gets
- * *stored* is a separate question: providers that sign persist null, because a
- * signed URL outlives nothing and dies in a week. Reading these routes back
- * calls playableUrl() again, so the client never notices.
+ * Playback links are minted only after access checks and never persisted.
  */
 export async function mediaRoutes(app: FastifyInstance) {
   /** Step 1: reserve a MediaAsset row and get somewhere to upload to. */
   app.post('/', { preHandler: requireAuth }, async (request, reply) => {
     const user = currentUser(request)
     const body = createMediaSchema.parse(request.body ?? {})
+
+    const allowedRole = {
+      submission_video: 'student', lecture_recording: 'mentor', lesson_video: 'platform_admin',
+    }[body.kind]
+    if (user.role !== allowedRole) throw forbidden()
 
     // DPDP: the retention deadline is set at creation, not "later, when we get
     // around to it". Student video is the sensitive asset in this product.
@@ -99,14 +105,18 @@ export async function mediaRoutes(app: FastifyInstance) {
     }
 
     const media = await prisma.mediaAsset.findUnique({ where: { id } })
-    if (!media) throw notFound('Media not found')
-    if (media.ownerUserId !== user.sub) throw forbidden('Not your upload')
-    if (media.status === 'ready') throw badRequest('Already uploaded', 'ALREADY_UPLOADED')
+    if (!media || expired(media) || media.ownerUserId !== user.sub || !validObject(media)) {
+      throw notFound('Media not found')
+    }
+    if (media.status !== 'pending') throw badRequest('Upload unavailable')
 
     const file = await request.file()
     if (!file) throw badRequest('No file in request', 'NO_FILE')
 
-    await prisma.mediaAsset.update({ where: { id }, data: { status: 'pending' } })
+    const claim = await prisma.mediaAsset.updateMany({
+      where: { id, status: 'pending', deletedAt: null }, data: { status: 'uploading' },
+    })
+    if (!claim.count) throw badRequest('Upload unavailable')
 
     try {
       const stored = await mediaProvider.acceptDirectUpload({
@@ -116,12 +126,12 @@ export async function mediaRoutes(app: FastifyInstance) {
       })
 
       const updated = await prisma.mediaAsset.update({
-        where: { id },
+        where: { id, status: 'uploading', deletedAt: null },
         data: {
           status: 'ready',
           externalId: stored.externalId,
           localPath: stored.localPath ?? null,
-          playbackUrl: stored.playbackUrl,
+          playbackUrl: null,
           sizeBytes: stored.sizeBytes ?? null,
         },
       })
@@ -130,10 +140,10 @@ export async function mediaRoutes(app: FastifyInstance) {
         ok: true,
         mediaId: updated.id,
         status: updated.status,
-        playbackUrl: updated.playbackUrl,
+        playbackUrl: await playableUrl(updated),
       })
     } catch (err) {
-      await prisma.mediaAsset.update({ where: { id }, data: { status: 'failed' } })
+      await prisma.mediaAsset.updateMany({ where: { id, status: 'uploading' }, data: { status: 'failed' } })
       throw err
     }
   })
@@ -141,9 +151,7 @@ export async function mediaRoutes(app: FastifyInstance) {
   /**
    * Step 3 (signed-upload providers): the client tells us the bytes landed.
    *
-   * Supabase Storage does not call webhooks on upload, so /webhook below can't
-   * serve this — and unlike /webhook this route is authenticated and owner-
-   * scoped, so only the student who reserved the asset can mark it ready.
+   * Verify the reserved object exists before accepting completion.
    */
   app.post('/:id/complete', { preHandler: requireAuth }, async (request, reply) => {
     const user = currentUser(request)
@@ -151,17 +159,18 @@ export async function mediaRoutes(app: FastifyInstance) {
     const body = completeMediaSchema.parse(request.body ?? {})
 
     const media = await prisma.mediaAsset.findUnique({ where: { id } })
-    if (!media || media.deletedAt) throw notFound('Media not found')
-    if (media.ownerUserId !== user.sub) throw forbidden('Not your upload')
-    if (!media.externalId) throw badRequest('This asset has no upload ticket', 'NO_TICKET')
-
-    const playbackUrl = await playableUrl({ ...media, provider: mediaProvider.name })
-
+    if (!media || expired(media) || media.ownerUserId !== user.sub || !validObject(media)) {
+      throw notFound('Media not found')
+    }
+    if (!media.externalId || !mediaProvider.checkUpload || media.status !== 'pending') {
+      throw badRequest('Upload unavailable')
+    }
+    await mediaProvider.checkUpload(media.externalId)
     const updated = await prisma.mediaAsset.update({
-      where: { id },
+      where: { id, status: 'pending', deletedAt: null },
       data: {
         status: 'ready',
-        playbackUrl: persistablePlaybackUrl(playbackUrl),
+        playbackUrl: null,
         ...(body.sizeBytes ? { sizeBytes: body.sizeBytes } : {}),
         ...(body.durationSeconds ? { durationSeconds: body.durationSeconds } : {}),
       },
@@ -171,8 +180,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       ok: true,
       mediaId: updated.id,
       status: updated.status,
-      // The freshly minted link, not the (null) column — the browser needs one now.
-      playbackUrl,
+      playbackUrl: await playableUrl(updated),
     })
   })
 
@@ -180,7 +188,7 @@ export async function mediaRoutes(app: FastifyInstance) {
   app.get('/:id', { preHandler: requireAuth }, async (request) => {
     const { id } = request.params as { id: string }
     const media = await prisma.mediaAsset.findUnique({ where: { id } })
-    if (!media || media.deletedAt) throw notFound('Media not found')
+    if (!media || !(await canReadMedia(currentUser(request), media))) throw notFound('Media not found')
 
     return {
       id: media.id,
@@ -192,40 +200,31 @@ export async function mediaRoutes(app: FastifyInstance) {
     }
   })
 
-  /**
-   * Provider webhook. Unauthenticated by design (the provider has no JWT) —
-   * production must verify a signature header here before trusting anything.
-   */
-  app.post('/webhook', async (request, reply) => {
-    const body = (request.body ?? {}) as {
-      externalId?: string
-      status?: string
-      playbackUrl?: string
-      durationSeconds?: number
-      sizeBytes?: number
-    }
-    if (!body.externalId) throw badRequest('externalId required')
-
-    const media = await prisma.mediaAsset.findFirst({ where: { externalId: body.externalId } })
-    if (!media) throw notFound('Unknown asset')
-
-    // A provider-supplied URL is only meaningful for providers that do not
-    // sign; R2 and Supabase mint their own, so ignore anything sent here.
-    const playbackUrl =
-      mediaProvider.signedPlaybackUrl || !body.playbackUrl
-        ? await playableUrl(media)
-        : body.playbackUrl
-
-    await prisma.mediaAsset.update({
-      where: { id: media.id },
-      data: {
-        status: body.status === 'failed' ? 'failed' : 'ready',
-        playbackUrl: persistablePlaybackUrl(playbackUrl),
-        ...(body.durationSeconds ? { durationSeconds: body.durationSeconds } : {}),
-        ...(body.sizeBytes ? { sizeBytes: body.sizeBytes } : {}),
-      },
+  // HTML video elements cannot set an Authorization header. Local development
+  // uses a short-lived capability bound to one asset, just like cloud playback.
+  if (mediaProvider.name === 'local') {
+    app.get('/:id/stream', async (request, reply) => {
+      const { id } = request.params as { id: string }
+      const { expires, sig } = request.query as { expires?: string; sig?: string }
+      if (typeof sig !== 'string' || !validPlayback(id, Number(expires), sig)) throw notFound()
+      const row = await prisma.mediaAsset.findUnique({ where: { id } })
+      if (!row?.localPath || !validLocalPath(row) || expired(row) || row.status !== 'ready') throw notFound()
+      const ext = path.extname(row.localPath)
+      const info = await lstat(row.localPath).catch(() => null)
+      if (!info?.isFile() || !info.size) throw notFound()
+      reply.header('Accept-Ranges', 'bytes').header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
+        .type(ext === '.mp4' ? 'video/mp4' : 'video/webm')
+      const range = request.headers.range
+      if (!range) return reply.header('Content-Length', info.size).send(createReadStream(row.localPath))
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+      const start = match?.[1] ? Number(match[1]) : Math.max(0, info.size - Number(match?.[2]))
+      const end = match?.[1] && match[2] ? Math.min(Number(match[2]), info.size - 1) : info.size - 1
+      if (!match || start > end) {
+        return reply.code(416).header('Content-Range', `bytes */${info.size}`).send()
+      }
+      return reply.code(206).header('Content-Range', `bytes ${start}-${end}/${info.size}`)
+        .header('Content-Length', end - start + 1).send(createReadStream(row.localPath, { start, end }))
     })
-
-    return reply.send({ ok: true })
-  })
+  }
 }

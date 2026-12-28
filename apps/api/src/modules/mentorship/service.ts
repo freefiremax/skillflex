@@ -6,6 +6,8 @@ import {
 } from '@skillflex/shared'
 import { HttpError } from '../../lib/auth.js'
 
+export const verifiedMentor = { isVerified: true, user: { isActive: true, role: 'mentor' } }
+
 /**
  * Count of a mentor's currently-active students (open MentorAssignment rows).
  * Capacity is enforced against this so the pool can't collapse onto one mentor.
@@ -15,7 +17,7 @@ async function activeStudentCount(mentorId: string): Promise<number> {
 }
 
 export async function mentorHasCapacity(mentorId: string): Promise<boolean> {
-  const mentor = await prisma.mentorProfile.findUnique({ where: { id: mentorId } })
+  const mentor = await prisma.mentorProfile.findUnique({ where: { id: mentorId, ...verifiedMentor } })
   if (!mentor || !mentor.isAcceptingStudents) return false
   const active = await activeStudentCount(mentorId)
   return active < mentor.maxActiveStudents
@@ -42,7 +44,7 @@ export async function assignInitialMentor(userId: string) {
 
   const langs = readList(student.preferredLanguages) as Language[]
   const candidates = await prisma.mentorProfile.findMany({
-    where: { isAcceptingStudents: true },
+    where: { ...verifiedMentor, isAcceptingStudents: true },
     include: { user: true },
   })
 
@@ -93,7 +95,7 @@ export async function switchMentor(input: {
 }) {
   const { studentId, toMentorId, reasonCode, note } = input
 
-  const target = await prisma.mentorProfile.findUnique({ where: { id: toMentorId } })
+  const target = await prisma.mentorProfile.findUnique({ where: { id: toMentorId, ...verifiedMentor } })
   if (!target) throw new HttpError(404, 'That mentor does not exist')
 
   const active = await currentMentorFor(studentId)
@@ -153,7 +155,7 @@ export async function switchMentor(input: {
 /** Directory search: filter by language and/or skill, hide full mentors. */
 export async function searchMentors(filter: { language?: Language; skill?: string; q?: string }) {
   const mentors = await prisma.mentorProfile.findMany({
-    where: { isAcceptingStudents: true },
+    where: { ...verifiedMentor, isAcceptingStudents: true },
     include: { user: true },
   })
 

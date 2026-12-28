@@ -12,8 +12,15 @@ build/
 
 # env
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # database (local dev)
 *.db

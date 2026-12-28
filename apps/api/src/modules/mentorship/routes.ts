@@ -13,7 +13,7 @@ import {
   notFound,
   requireRole,
 } from '../../lib/auth.js'
-import { currentMentorFor, searchMentors, switchMentor } from './service.js'
+import { currentMentorFor, searchMentors, switchMentor, verifiedMentor } from './service.js'
 import { mentorHealthFor, mentorHealthReport } from './health.js'
 
 export async function mentorshipRoutes(app: FastifyInstance) {
@@ -21,7 +21,9 @@ export async function mentorshipRoutes(app: FastifyInstance) {
   app.get('/me', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
     const assignment = await currentMentorFor(studentId)
-    if (!assignment) return { mentor: null, since: null }
+    if (!assignment?.mentor.isVerified || !assignment.mentor.user.isActive || assignment.mentor.user.role !== 'mentor') {
+      return { mentor: null, since: null }
+    }
 
     return {
       since: assignment.startedAt,
@@ -156,7 +158,7 @@ export async function mentorshipRoutes(app: FastifyInstance) {
   app.get('/mentors/:id', { preHandler: requireRole('student') }, async (request) => {
     const { id } = request.params as { id: string }
     const mentor = await prisma.mentorProfile.findUnique({
-      where: { id },
+      where: { id, ...verifiedMentor },
       include: { user: true },
     })
     if (!mentor) throw notFound('Mentor not found')

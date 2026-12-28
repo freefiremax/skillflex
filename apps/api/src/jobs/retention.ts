@@ -1,7 +1,7 @@
 import { unlink } from 'node:fs/promises'
 import { prisma } from '@skillflex/db'
 import type { FastifyBaseLogger } from 'fastify'
-import { mediaProvider } from '../lib/media.js'
+import { mediaProvider, validLocalPath, validObject } from '../lib/media.js'
 
 /**
  * Retention purge.
@@ -11,32 +11,36 @@ import { mediaProvider } from '../lib/media.js'
  * survives so feedback history and accreditation aggregates stay intact — it is
  * the video that goes, which is the part that's actually sensitive.
  *
- * Two triggers, same function: an in-process interval when the API runs as a
- * long-lived server (startRetentionJob below), and a Vercel Cron hitting
- * /api/internal/retention when it runs as serverless functions, where nothing
- * lives long enough to hold a timer.
+ * Invoked by the Node timer, the authenticated Vercel retention route,
+ * or the Cloudflare scheduled handler.
  */
 export async function purgeExpiredMedia(log: FastifyBaseLogger): Promise<number> {
   const due = await prisma.mediaAsset.findMany({
     where: {
+      provider: mediaProvider.name,
       deletedAt: null,
       retentionUntil: { not: null, lte: new Date() },
     },
+    orderBy: { retentionUntil: 'asc' },
     take: 200,
   })
 
   let purged = 0
   for (const asset of due) {
     try {
-      if (asset.localPath) {
-        await unlink(asset.localPath).catch((err: NodeJS.ErrnoException) => {
-          // Already gone is a success, not a failure.
-          if (err.code !== 'ENOENT') throw err
-        })
-      }
-      // Object-storage providers delete by key instead. Same rule applies: an
-      // object that isn't there any more is the outcome we wanted.
-      if (asset.externalId && mediaProvider.deleteObject) {
+      if (asset.provider === 'local') {
+        if (asset.localPath) {
+          if (!validLocalPath(asset)) throw new Error('Invalid local object')
+          await unlink(asset.localPath).catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err
+          })
+        } else if (asset.status !== 'pending') {
+          throw new Error('Missing local object path')
+        }
+      } else {
+        if (!validObject(asset) || !asset.externalId || !mediaProvider.deleteObject) {
+          throw new Error('Invalid storage object')
+        }
         await mediaProvider.deleteObject(asset.externalId)
       }
 
@@ -45,8 +49,8 @@ export async function purgeExpiredMedia(log: FastifyBaseLogger): Promise<number>
         data: { deletedAt: new Date(), status: 'deleted', localPath: null, playbackUrl: null },
       })
       purged += 1
-    } catch (err) {
-      log.error({ err, mediaId: asset.id }, 'retention purge failed for asset')
+    } catch {
+      log.error({ mediaId: asset.id }, 'retention purge failed for asset')
     }
   }
 
@@ -59,11 +63,11 @@ const ONE_HOUR = 60 * 60 * 1000
 export function startRetentionJob(log: FastifyBaseLogger): NodeJS.Timeout {
   // Run once shortly after boot, then hourly.
   setTimeout(() => {
-    void purgeExpiredMedia(log).catch((err) => log.error({ err }, 'retention job crashed'))
+    void purgeExpiredMedia(log).catch(() => log.error('retention job crashed'))
   }, 10_000)
 
   const timer = setInterval(() => {
-    void purgeExpiredMedia(log).catch((err) => log.error({ err }, 'retention job crashed'))
+    void purgeExpiredMedia(log).catch(() => log.error('retention job crashed'))
   }, ONE_HOUR)
 
   timer.unref()

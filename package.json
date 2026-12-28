@@ -8,11 +8,12 @@
     "apps/*"
   ],
   "scripts": {
+    "test:security": "node --import tsx --test --test-concurrency=1 apps/api/src/modules/activity/*.test.ts tests/security.test.mjs tests/edge.test.mjs",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "npm run dev -w @skillflex/api",
     "dev:web": "npm run dev -w @skillflex/web",
     "build": "npm run db:generate && npm run typecheck && npm run build:api && npm run build -w @skillflex/web",
-    "build:api": "esbuild apps/api/src/vercel.ts --bundle --platform=node --format=esm --target=node20 --outfile=apps/api/dist/vercel.mjs --external:fastify --external:@fastify/cors --external:@fastify/jwt --external:@fastify/multipart --external:@fastify/static --external:@prisma/client --external:.prisma/client --external:zod --external:bcryptjs --external:dotenv \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build:api": "esbuild apps/api/src/vercel.ts --bundle --platform=node --format=esm --target=node20 --outfile=apps/api/dist/vercel.mjs --external:fastify --external:@fastify/cors --external:@fastify/jwt --external:@fastify/multipart --external:@prisma/client --external:.prisma/client --external:zod --external:bcryptjs --external:dotenv \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "vercel-build": "npm run db:generate && npm run build:api && npm run build -w @skillflex/web",
     "cloudflare-build": "npm run db:generate && npm run build -w @skillflex/web",
     "deploy:cloudflare": "npm run cloudflare-build && wrangler deploy",
@@ -25,6 +26,12 @@
     "db:reset": "npm run reset -w @skillflex/db",
     "env": "node scripts/ensure-env.mjs",
     "setup": "npm install && npm run env && npm run db:generate && npm run db:push && npm run db:seed"
+  },
+  "overrides": {
+    "@prisma/config@6.19.3": {
+      "effect": "3.22.6",
+      "deepmerge-ts": "8.0.3"
+    }
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
@@ -42,6 +49,6 @@
     "prisma@6.19.3": true,
     "@prisma/client@6.19.3": true,
     "@prisma/engines@6.19.3": true,
-    "workerd@1.20261012.1": true
+    "workerd@1.20261217.1": true
   }
 }

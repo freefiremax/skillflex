@@ -1,15 +1,12 @@
-import { mkdir } from 'node:fs/promises'
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
 import multipart from '@fastify/multipart'
-import fastifyStatic from '@fastify/static'
 import { ZodError } from 'zod'
 import { prisma } from '@skillflex/db'
-import { env, isProd, isServerless } from './lib/env.js'
+import { env, loadEnv, isServerless } from './lib/env.js'
 import { HttpError } from './lib/auth.js'
 import { asDatabaseError } from './lib/db-errors.js'
-import { storageRoot } from './lib/media.js'
 import { authRoutes } from './modules/auth/routes.js'
 import { mentorshipRoutes } from './modules/mentorship/routes.js'
 import { curriculumRoutes } from './modules/curriculum/routes.js'
@@ -28,11 +25,18 @@ import { internalRoutes } from './modules/internal/routes.js'
 import { activityRoutes } from './modules/activity/routes.js'
 
 export async function buildApp() {
+  loadEnv()
   const app = Fastify({
-    logger: isProd
-      ? { level: 'info' }
-      : { level: 'info', transport: undefined },
+    // Playback URLs contain short-lived bearer capabilities.
+    logger: { level: 'info', serializers: {
+      req: (req) => ({ method: req.method, url: req.url?.split('?')[0] }),
+    } },
+    trustProxy: false,
     bodyLimit: 1_048_576, // 1 MB for JSON; video goes through multipart
+  })
+
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.header('Cache-Control', 'private, no-store')
   })
 
   await app.register(cors, {
@@ -42,7 +46,8 @@ export async function buildApp() {
 
   await app.register(jwt, {
     secret: env.JWT_SECRET,
-    sign: { expiresIn: env.JWT_EXPIRES_IN },
+    sign: { expiresIn: env.JWT_EXPIRES_IN, algorithm: 'HS256' },
+    verify: { algorithms: ['HS256'] },
   })
 
   await app.register(multipart, {
@@ -54,21 +59,6 @@ export async function buildApp() {
       files: 1,
     },
   })
-
-  // Dev-only: serve recorded video off disk so the local provider has a
-  // playback URL. In production the CDN does this and this plugin is dead code.
-  //
-  // The isServerless guard is load-bearing, not defensive: Vercel's filesystem
-  // is read-only, so mkdir() throws here and takes the entire API down at cold
-  // start — every route, not just media.
-  if (env.MEDIA_PROVIDER === 'local' && !isServerless) {
-    await mkdir(storageRoot, { recursive: true })
-    await app.register(fastifyStatic, {
-      root: storageRoot,
-      prefix: '/media/',
-      decorateReply: false,
-    })
-  }
 
   /**
    * One error shape for the whole API. The client can rely on
@@ -107,21 +97,21 @@ export async function buildApp() {
      */
     const dbError = asDatabaseError(error)
     if (dbError) {
-      request.log.error({ err: error }, 'database error')
+      request.log.error({ code: dbError.code }, 'database error')
       if (dbError.statusCode === 503) {
         // Tells fetch-based clients and Vercel's edge that this is worth
         // retrying, and roughly when.
         reply.header('retry-after', '3')
       }
       return reply.code(dbError.statusCode).send({
-        error: { message: dbError.message, ...(dbError.code ? { code: dbError.code } : {}) },
+        error: { message: 'Database unavailable', ...(dbError.code ? { code: dbError.code } : {}) },
       })
     }
 
     if (status >= 500) {
-      request.log.error({ err: error }, 'unhandled error')
+      request.log.error({ code: error.code }, 'unhandled error')
       return reply.code(500).send({
-        error: { message: error.message || 'Something broke on our side', code: 'INTERNAL' },
+        error: { message: 'Something broke on our side', code: 'INTERNAL' },
       })
     }
 
@@ -132,7 +122,7 @@ export async function buildApp() {
 
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({
-      error: { message: `No route for ${request.method} ${request.url}`, code: 'NOT_FOUND' },
+      error: { message: `No route for ${request.method}`, code: 'NOT_FOUND' },
     })
   })
 
@@ -161,10 +151,10 @@ export async function buildApp() {
     return {
       ok: !dbError,
       db: dbError ? 'down' : 'up',
-      ...(dbError ? { dbError: dbError.message } : {}),
+      ...(dbError ? { dbError: dbError.code } : {}),
       mediaProvider: env.MEDIA_PROVIDER,
       env: env.NODE_ENV,
-      serverless: isServerless,
+      serverless: isServerless(),
     }
   }
 

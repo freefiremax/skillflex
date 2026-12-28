@@ -1,5 +1,7 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import type { MediaAsset } from '@skillflex/db'
 import { createWriteStream } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, unlink } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,14 +34,13 @@ export interface UploadTicket {
 export interface StoredObject {
   externalId: string
   localPath?: string
-  playbackUrl: string
   sizeBytes?: number
 }
 
 /**
  * Video never streams through the API in production. The browser uploads
- * straight to the provider with a signed ticket, and the provider calls our
- * webhook when the asset is ready. Proxying video through Node is the fastest
+ * straight to the provider and calls authenticated completion.
+ * Proxying video through Node is the fastest
  * way to melt a small server and a bandwidth budget at once.
  *
  * The local provider below is a dev stand-in that writes to ./storage so the
@@ -60,29 +61,22 @@ export interface MediaProvider {
     filename: string
     stream: Readable
   }): Promise<StoredObject>
-  playbackUrlFor(externalId: string): string
-  /**
-   * Providers whose objects are private mint a time-limited URL instead. Async
-   * because signing is a round trip; playbackUrlFor() stays synchronous so the
-   * local provider and its 14 existing call sites are unaffected.
-   */
-  signedPlaybackUrl?(externalId: string, expiresInSeconds: number): Promise<string>
-  /**
-   * The longest playback link this provider will ever mint, in seconds.
-   *
-   * This is why playableUrl() exists. SigV4 presigning stops at 7 days; a
-   * submission is retained for 365. A URL minted at upload time and stored in
-   * MediaAsset.playbackUrl is therefore dead a week later, with no error to say
-   * so. Providers that sign must leave playbackUrl null and let callers mint on
-   * read. Absent means "no ceiling worth respecting" (local dev).
-   */
-  maxPlaybackTtlSeconds?: number
+  signedPlaybackUrl(externalId: string, expiresInSeconds: number): Promise<string>
+  checkUpload?(externalId: string): Promise<void>
   /** Hard-delete the bytes. Used by the retention job. */
   deleteObject?(externalId: string): Promise<void>
 }
 
-/** A signature is never allowed to outlive the row's retention deadline. */
-const MAX_SIGNED_URL_SECONDS = 365 * 24 * 60 * 60
+function localSignature(id: string, expires: number) {
+  return createHmac('sha256', env.JWT_SECRET).update(`local-playback:${id}:${expires}`).digest('base64url')
+}
+
+export function validPlayback(id: string, expires: number, signature: string) {
+  if (!Number.isSafeInteger(expires) || expires <= Date.now()) return false
+  const expected = Buffer.from(localSignature(id, expires))
+  const actual = Buffer.from(signature)
+  return expected.length === actual.length && timingSafeEqual(expected, actual)
+}
 
 class LocalMediaProvider implements MediaProvider {
   readonly name = 'local'
@@ -103,20 +97,31 @@ class LocalMediaProvider implements MediaProvider {
     filename: string
     stream: Readable
   }): Promise<StoredObject> {
-    const safeExt = path.extname(filename).replace(/[^.a-zA-Z0-9]/g, '') || '.webm'
+    const safeExt = path.extname(filename).toLowerCase() === '.mp4' ? '.mp4' : '.webm'
     const dir = path.join(storageRoot, 'submissions')
     await mkdir(dir, { recursive: true })
     const filePath = path.join(dir, `${mediaId}${safeExt}`)
-    await pipeline(stream, createWriteStream(filePath))
+    const file = createWriteStream(filePath, { flags: 'wx', mode: 0o600 })
+    let created = false
+    file.once('open', () => { created = true })
+    try {
+      await pipeline(stream, file)
+      if ((stream as Readable & { truncated?: boolean }).truncated) {
+        throw new HttpError(400, 'Upload too large')
+      }
+    } catch (error) {
+      if (created) await unlink(filePath)
+      throw error
+    }
     return {
       externalId: mediaId,
       localPath: filePath,
-      playbackUrl: this.playbackUrlFor(`${mediaId}${safeExt}`),
     }
   }
 
-  playbackUrlFor(externalId: string): string {
-    return `/media/submissions/${externalId}`
+  async signedPlaybackUrl(id: string, ttl: number) {
+    const expires = Date.now() + ttl * 1000
+    return `/api/media/${id}/stream?expires=${expires}&sig=${localSignature(id, expires)}`
   }
 }
 
@@ -134,67 +139,6 @@ function extensionFor(contentType: string | undefined): string {
 function objectPathFor(mediaId: string, kind: string, contentType?: string): string {
   const folder = kind.replace(/[^a-z0-9_-]/gi, '') || 'other'
   return `${folder}/${mediaId}.${extensionFor(contentType)}`
-}
-
-/**
- * A Storage failure that remembers the status Supabase actually reported, so
- * callers can branch on it (retry a missing bucket, ignore a create race)
- * without pattern-matching the human-readable message.
- */
-class StorageError extends HttpError {
-  constructor(
-    readonly storageStatus: number,
-    message: string,
-    code: string,
-  ) {
-    super(502, message, code)
-  }
-}
-
-/**
- * Turn a Storage HTTP failure into something an operator can act on.
- *
- * Every one of these is a deploy-configuration problem, and the generic 500
- * ("Something broke on our side") is the worst possible answer to it — it points
- * at the code when the fix is one field in a dashboard. So name the likely cause
- * per status and pass Supabase's own message through.
- *
- * Nothing secret goes out: Storage error bodies carry a reason string, never the
- * service key and never the signed token we sent.
- */
-function storageFailure(httpStatus: number, detail: string): StorageError {
-  const trimmed = detail.trim().slice(0, 300)
-
-  /**
-   * Prefer the status inside the body over the HTTP one. A missing bucket comes
-   * back as HTTP 400 wrapping {"statusCode":"404","message":"The related resource
-   * does not exist"} — read only the outer 400 and you tell the operator to check
-   * the object path when the bucket simply isn't there.
-   */
-  let status = httpStatus
-  try {
-    const inner = Number((JSON.parse(trimmed) as { statusCode?: string | number }).statusCode)
-    if (Number.isFinite(inner) && inner >= 400) status = inner
-  } catch {
-    // Not JSON, or truncated mid-object. The HTTP status is all we have.
-  }
-
-  const hint =
-    status === 404
-      ? `bucket "${env.SUPABASE_STORAGE_BUCKET}" does not exist in this Supabase project — create it with the public toggle OFF, or fix SUPABASE_STORAGE_BUCKET`
-      : status === 400
-        ? 'Supabase rejected the request — usually a bucket name or object path problem'
-        : status === 401 || status === 403
-          ? 'SUPABASE_SERVICE_ROLE_KEY is missing, wrong, or is the anon key rather than service_role'
-          : status === 413
-            ? "the file is larger than the bucket's upload limit"
-            : 'Supabase Storage returned an unexpected status'
-
-  return new StorageError(
-    status,
-    `Video storage is misconfigured: ${hint}. Supabase said ${status}${trimmed ? `: ${trimmed}` : ''}.`,
-    status === 404 ? 'STORAGE_BUCKET_MISSING' : 'STORAGE_MISCONFIGURED',
-  )
 }
 
 /**
@@ -232,19 +176,11 @@ class SupabaseMediaProvider implements MediaProvider {
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
-    } catch (cause) {
-      // A DNS or TLS failure here means SUPABASE_URL points somewhere that isn't
-      // a Supabase project. Distinguish it from a project that answered badly.
-      throw new HttpError(
-        502,
-        `Video storage is unreachable at SUPABASE_URL — ${(cause as Error).message}`,
-        'STORAGE_UNREACHABLE',
-      )
+    } catch {
+      throw new HttpError(502, 'Video storage unavailable', 'STORAGE_UNREACHABLE')
     }
 
-    if (!res.ok) {
-      throw storageFailure(res.status, await res.text().catch(() => ''))
-    }
+    if (!res.ok) throw new HttpError(502, 'Video storage request failed', 'STORAGE_ERROR')
     return (await res.json()) as T
   }
 
@@ -259,23 +195,19 @@ class SupabaseMediaProvider implements MediaProvider {
   }): Promise<UploadTicket> {
     const objectPath = objectPathFor(mediaId, kind, contentType)
 
-    let url: string
-    try {
-      url = await this.signUpload(objectPath)
-    } catch (err) {
-      // A brand new Supabase project has no buckets, so the very first upload of
-      // every deploy would otherwise fail on a step no code path can recover from
-      // and no student can act on. Create it and retry once.
-      if (!(err instanceof StorageError) || err.code !== 'STORAGE_BUCKET_MISSING') throw err
-      await this.createBucket()
-      url = await this.signUpload(objectPath)
-    }
+    await this.requirePrivateBucket()
+    const url = await this.signUpload(objectPath)
 
     return {
       uploadUrl: `${this.base}${url}`,
       externalId: objectPath,
       headers: { 'content-type': contentType ?? 'video/webm' },
     }
+  }
+
+  private async requirePrivateBucket() {
+    const bucket = await this.call<{ public: boolean }>('GET', `/bucket/${this.bucket}`)
+    if (bucket.public !== false) throw new HttpError(503, 'Private video storage required')
   }
 
   /** Response url is relative and already carries ?token=<jwt>. */
@@ -288,27 +220,13 @@ class SupabaseMediaProvider implements MediaProvider {
     return url
   }
 
-  /**
-   * Create the bucket, private.
-   *
-   * `public: false` is not a default being restated — it is the single most
-   * important line in this file. A public bucket puts every student's practice
-   * video on the open internet behind a guessable path, which breaks the DPDP
-   * promise the whole product rests on. Playback goes through signedPlaybackUrl()
-   * precisely so the bucket never has to be public.
-   *
-   * A 409 means another container won the race. That is success, not failure.
-   */
-  private async createBucket(): Promise<void> {
-    try {
-      await this.call('POST', '/bucket', { name: this.bucket, id: this.bucket, public: false })
-      console.warn(`[media] created missing private Supabase bucket "${this.bucket}"`)
-    } catch (err) {
-      if (!(err instanceof StorageError) || err.storageStatus !== 409) throw err
-    }
+  async checkUpload(key: string) {
+    await this.requirePrivateBucket()
+    await this.call('GET', `/object/info/${this.bucket}/${key}`)
   }
 
   async signedPlaybackUrl(externalId: string, expiresInSeconds: number): Promise<string> {
+    await this.requirePrivateBucket()
     const { signedURL } = await this.call<{ signedURL: string }>(
       'POST',
       `/object/sign/${this.bucket}/${externalId}`,
@@ -321,14 +239,6 @@ class SupabaseMediaProvider implements MediaProvider {
     await this.call('DELETE', `/object/${this.bucket}`, { prefixes: [externalId] })
   }
 
-  /**
-   * The bucket is private, so an unsigned URL is not playable — it exists only
-   * to satisfy the interface. Callers that need a working URL must use
-   * signedPlaybackUrl(); the routes check for it before falling back here.
-   */
-  playbackUrlFor(externalId: string): string {
-    return `${this.base}/object/${this.bucket}/${externalId}`
-  }
 }
 
 /**
@@ -373,8 +283,9 @@ class R2MediaProvider implements MediaProvider {
     return env.R2_BUCKET || 'pymedia'
   }
 
-  private get publicBase(): string | undefined {
-    return env.R2_PUBLIC_BASE_URL?.replace(/\/+$/, '') || undefined
+  async checkUpload(key: string) {
+    const response = await this.client.fetch(`${this.endpoint}/${this.bucket}/${key}`, { method: 'HEAD' })
+    if (!response.ok) throw new HttpError(502, 'Unable to confirm video upload')
   }
 
   /**
@@ -448,75 +359,36 @@ class R2MediaProvider implements MediaProvider {
     }
   }
 
-  /**
-   * Only meaningful if a public custom domain was configured for the bucket.
-   * Unsigned endpoint URLs are not fetchable, exactly as the Supabase class
-   * documents — callers that need a working URL go through playableUrl().
-   */
-  playbackUrlFor(externalId: string): string {
-    return this.publicBase
-      ? `${this.publicBase}/${externalId}`
-      : `${this.endpoint}/${this.bucket}/${externalId}`
-  }
 }
 
-/** How long a browser has to finish a direct PUT. Generous for a 2-minute clip. */
 const R2_UPLOAD_TTL_SECONDS = 60 * 60
 
-/**
- * A fresh, playable URL for a MediaAsset row — or null when the bytes are gone.
- *
- * Every playback surface should call this instead of reading `playbackUrl`
- * directly. For providers that sign, the stored column is null by design: a URL
- * minted at upload time expires long before the row does (7 days against 365),
- * and a dead link in a <video> shows no error to anyone.
- *
- * `provider` is the row's own column, not the active env value, so an asset
- * written by a previous deploy still resolves through the provider that holds
- * it. Signing only happens when that provider is the one this process can talk
- * to — otherwise the stored URL is the only honest answer.
- */
-export async function playableUrl(media: {
-  provider: string
-  externalId: string | null
-  playbackUrl: string | null
-  status?: string
-  deletedAt?: Date | null
-  retentionUntil?: Date | null
-}): Promise<string | null> {
-  if (media.deletedAt || media.status === 'deleted' || media.status === 'failed') return null
-  if (!media.externalId) return media.playbackUrl
-
-  const canSign = media.provider === mediaProvider.name && Boolean(mediaProvider.signedPlaybackUrl)
-  if (!canSign) {
-    return media.playbackUrl ?? mediaProvider.playbackUrlFor(media.externalId)
-  }
-
-  return mediaProvider.signedPlaybackUrl!(media.externalId, playbackTtlSeconds(media.retentionUntil))
+// Never use a stored URL or sign a key belonging to another row or provider.
+export function validObject(media: MediaAsset) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(media.id) || media.provider !== mediaProvider.name) return false
+  return media.provider === 'local'
+    ? media.externalId === media.id
+    : ['webm', 'mp4'].some((ext) => media.externalId === objectPathFor(media.id, media.kind, ext))
 }
 
-/**
- * Mint a link that dies no later than the video it points at.
- *
- * Clamped by the provider's own ceiling first (7 days for R2), then by what is
- * left of the retention window. Never below a minute: an asset past its
- * retention deadline but not yet swept would otherwise arrive pre-expired.
- */
-function playbackTtlSeconds(retentionUntil: Date | null | undefined): number {
-  const ceiling = mediaProvider.maxPlaybackTtlSeconds ?? MAX_SIGNED_URL_SECONDS
-  if (!retentionUntil) return ceiling
-  const remaining = Math.floor((retentionUntil.getTime() - Date.now()) / 1000)
-  return Math.min(ceiling, Math.max(60, remaining))
+export function validLocalPath(media: MediaAsset) {
+  return media.provider === 'local' && validObject(media) && ['.webm', '.mp4'].some(
+    (ext) => media.localPath === path.join(storageRoot, 'submissions', media.id + ext),
+  )
 }
 
-/**
- * What to store in MediaAsset.playbackUrl for an asset that just went ready.
- *
- * Signing providers get null — see playableUrl(). Local dev keeps its relative
- * path so the file is served by @fastify/static with no signing step at all.
- */
-export function persistablePlaybackUrl(url: string | null): string | null {
-  return mediaProvider.signedPlaybackUrl ? null : url
+export function expired(media: MediaAsset) {
+  return !!media.deletedAt || !!(media.retentionUntil && media.retentionUntil.getTime() <= Date.now())
+}
+
+export async function playableUrl(media: MediaAsset): Promise<string | null> {
+  if (expired(media) || media.status !== 'ready' || !media.externalId || !validObject(media)) return null
+  if (media.provider === 'local' && !validLocalPath(media)) return null
+  const limit = media.kind === 'submission_video' ? 300 : 3600
+  const ttl = media.retentionUntil
+    ? Math.min(limit, Math.floor((media.retentionUntil.getTime() - Date.now()) / 1000))
+    : limit
+  return ttl > 0 ? mediaProvider.signedPlaybackUrl(media.externalId, ttl) : null
 }
 
 function build(): MediaProvider {

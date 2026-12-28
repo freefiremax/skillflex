@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import type { Role } from '@skillflex/shared'
+import { prisma } from '@skillflex/db'
+import { ROLES, type Role } from '@skillflex/shared'
 
 /** Shape of our JWT payload. */
 export interface AuthUser {
@@ -43,10 +44,32 @@ export const conflict = (m: string, code?: string) => new HttpError(409, m, code
 export async function requireAuth(request: FastifyRequest, _reply: FastifyReply) {
   try {
     await request.jwtVerify()
-    request.auth = request.user
   } catch {
     throw unauthorized()
   }
+
+  // The token identifies the caller. Recheck privileges and profile IDs on every request.
+  const { sub, role } = request.user
+  if (typeof sub !== 'string' || !sub || !ROLES.includes(role)) throw unauthorized()
+  const account = await prisma.user.findUnique({
+    where: { id: sub },
+    select: {
+      email: true, role: true, isActive: true,
+      studentProfile: { select: { id: true } },
+      mentorProfile: { select: { id: true, isVerified: true } },
+    },
+  })
+  if (!account?.isActive || account.role !== role) throw unauthorized()
+  const auth: AuthUser = { sub, role, email: account.email }
+  if (role === 'mentor') {
+    if (!account.mentorProfile?.isVerified) throw forbidden('Mentor approval required')
+    auth.mentorId = account.mentorProfile.id
+  }
+  if (role === 'student') {
+    if (!account.studentProfile) throw unauthorized()
+    auth.studentId = account.studentProfile.id
+  }
+  request.auth = auth
 }
 
 /** preHandler factory: requires auth AND one of the given roles. */

@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify'
-import { prisma, readObjectList, readRecord } from '@skillflex/db'
+import { type MediaAsset, prisma, readObjectList, readRecord } from '@skillflex/db'
 import {
   createTrackSchema,
   createAssignmentSchema,
   type Language,
   type RubricCriterion,
 } from '@skillflex/shared'
-import { currentStudentId, notFound, requireAuth, requireRole } from '../../lib/auth.js'
+import { submissionPlayback } from '../media/access.js'
+import { currentUser, currentStudentId, notFound, requireAuth, requireRole } from '../../lib/auth.js'
 import { playableUrl } from '../../lib/media.js'
 
 /**
@@ -171,7 +172,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
           submittedAt: submission.submittedAt,
           // Not media.playbackUrl: signing providers leave that column null and
           // mint per read. Same rule as pickAsset() above.
-          playbackUrl: submission.media ? await playableUrl(submission.media) : null,
+          playbackUrl: await submissionPlayback(currentUser(request), submission.media),
           hasFeedback: Boolean(submission.feedback),
         }
       }
@@ -267,21 +268,14 @@ export async function curriculumRoutes(app: FastifyInstance) {
 async function pickAsset(
   assets: Array<{
     language: string
-    media: {
-      provider: string
-      status: string
-      playbackUrl: string | null
-      externalId: string | null
-      deletedAt: Date | null
-      retentionUntil: Date | null
-    } | null
+    media: MediaAsset | null
   }>,
   language?: Language,
 ): Promise<string | null> {
   const order = [language, 'hi', 'en'].filter(Boolean) as string[]
   for (const lang of order) {
     const hit = assets.find((a) => a.language === lang && a.media)
-    if (hit?.media) return playableUrl(hit.media)
+    if (hit?.media?.kind === 'lesson_video') return playableUrl(hit.media)
   }
   return null
 }

@@ -59,32 +59,19 @@ function restorePath(rawUrl: string): string {
   return `/api/${original}${rest ? `?${rest}` : ''}`
 }
 
-/**
- * Config errors name a variable, never its value, so echoing them is safe and
- * saves a trip through the Vercel log viewer. Anything else could be a stack
- * trace or a connection string, and stays generic.
- */
-function isConfigError(err: unknown): err is Error {
-  return err instanceof Error && err.message.startsWith('Invalid environment configuration')
-}
-
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   let app
   try {
     app = await getApp()
-  } catch (err) {
-    // Without this the whole thing surfaces as FUNCTION_INVOCATION_FAILED with
-    // the reason buried in the runtime logs.
-    console.error('[boot] API failed to start', err)
+  } catch {
+    console.error('[boot] API failed to start')
     res.statusCode = 500
     res.setHeader('content-type', 'application/json')
     res.end(
       JSON.stringify({
         error: {
           code: 'BOOT_FAILED',
-          message: isConfigError(err)
-            ? err.message
-            : 'The API failed to start. Check the Vercel runtime logs.',
+          message: 'API unavailable',
         },
       }),
     )

@@ -10,7 +10,7 @@ import {
 } from './service.js'
 import { DEFAULT_ACTIVITY_TIMING } from './timing.js'
 
-const SHOULD_RUN = Boolean(process.env.TEST_DATABASE_URL || process.env.RUN_DB_TESTS === 'true')
+const SHOULD_RUN = Boolean(process.env.TEST_DATABASE_URL)
 
 describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, () => {
   const tag = `test_${randomUUID().slice(0, 8)}`
@@ -36,9 +36,10 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
   let registrationId = ''
 
   before(async () => {
-    if (process.env.TEST_DATABASE_URL) {
-      process.env.DATABASE_URL = process.env.TEST_DATABASE_URL
-    }
+    assert.equal(process.env.NODE_ENV, 'test')
+    assert.equal(process.env.DATABASE_URL, process.env.TEST_DATABASE_URL,
+      'Point both database URLs at the same isolated database before starting the test process')
+    assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(process.env.TEST_DATABASE_URL!).hostname))
     app = await buildApp()
 
     const orgA = await prisma.organization.create({
@@ -99,7 +100,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     })
     mentorUserId = mUser.id
     const m = await prisma.mentorProfile.create({
-      data: { userId: mentorUserId, languages: ['en'], skills: ['self_introduction'] },
+      data: { userId: mentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
     })
     mentorId = m.id
 
@@ -113,7 +114,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     })
     otherMentorUserId = m2User.id
     const m2 = await prisma.mentorProfile.create({
-      data: { userId: otherMentorUserId, languages: ['en'], skills: ['self_introduction'] },
+      data: { userId: otherMentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
     })
     otherMentorId = m2.id
 
@@ -163,8 +164,8 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
         title: `Live ${tag}`,
         language: 'en',
         status: 'live',
-        scheduledAt: new Date('2026-12-03T10:00:00.000Z'),
-        startedAt: new Date('2026-12-03T10:00:00.000Z'),
+        scheduledAt: new Date(),
+        startedAt: new Date(),
         joinUrl: 'https://meet.example.com/room',
       },
     })
@@ -177,6 +178,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
   })
 
   after(async () => {
+    if (!app) return
     await prisma.track.deleteMany({ where: { id: trackId } })
     await prisma.organization.deleteMany({ where: { id: { in: [orgAId, orgBId] } } })
     await prisma.user.deleteMany({
@@ -288,7 +290,8 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
       timing: DEFAULT_ACTIVITY_TIMING,
     })
     assert.ok(finalized)
-    assert.equal(finalized.summary.observedCount, 1)
+    // The connected-only request may win the race. Only an activity signal counts as observed.
+    assert.equal(finalized.summary.observedCount, r3.results[0]!.result === 'accepted' ? 0 : 1)
     assert.equal(finalized.summary.deliveredCount, 1)
   })
 

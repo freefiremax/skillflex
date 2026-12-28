@@ -1,4 +1,6 @@
 import type { FastifyInstance } from 'fastify'
+import { randomBytes } from 'node:crypto'
+import { limitAccount, limitEndpoint } from './limits.js'
 import bcrypt from 'bcryptjs'
 import { prisma, readList } from '@skillflex/db'
 import {
@@ -7,20 +9,19 @@ import {
   CURRENT_POLICY_VERSION,
   type Language,
 } from '@skillflex/shared'
-import { badRequest, conflict, currentUser, notFound, requireAuth, unauthorized } from '../../lib/auth.js'
+import { badRequest, conflict, forbidden, currentUser, notFound, requireAuth, unauthorized } from '../../lib/auth.js'
 import type { AuthUser } from '../../lib/auth.js'
 import { assignInitialMentor } from '../mentorship/service.js'
 
 export async function authRoutes(app: FastifyInstance) {
   /**
-   * Registration. Students join a college by slug; mentors join the shared
-   * cross-institutional pool and belong to no org.
+   * Students join a college by slug. Mentor applications await operator approval.
    */
-  app.post('/register', async (request, reply) => {
+  app.post('/register', { onRequest: limitEndpoint('register') }, async (request, reply) => {
     const body = registerSchema.parse(request.body)
 
     const existing = await prisma.user.findUnique({ where: { email: body.email } })
-    if (existing) throw conflict('That email is already registered', 'EMAIL_TAKEN')
+    if (existing) throw conflict('Unable to register this account', 'REGISTRATION_CONFLICT')
 
     // Students must consent to video recording — the core loop cannot run
     // without it, so refusing here is clearer than failing at upload time.
@@ -32,7 +33,7 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     let orgId: string | null = null
-    if (body.role === 'student' || body.role === 'college_admin') {
+    if (body.role === 'student') {
       if (!body.orgSlug) throw badRequest('orgSlug is required for this role', 'ORG_REQUIRED')
       const org = await prisma.organization.findUnique({ where: { slug: body.orgSlug } })
       if (!org) throw notFound(`No college found with code "${body.orgSlug}"`)
@@ -51,7 +52,7 @@ export async function authRoutes(app: FastifyInstance) {
           data: {
             orgId,
             userId: created.id,
-            role: body.role === 'college_admin' ? 'college_admin' : 'student',
+            role: 'student',
           },
         })
       }
@@ -78,32 +79,39 @@ export async function authRoutes(app: FastifyInstance) {
       if (body.role === 'mentor') {
         await tx.mentorProfile.create({
           // skills starts empty — the mentor fills it from their profile page.
-          data: { userId: created.id, languages: body.preferredLanguages, skills: [] },
+          data: { userId: created.id, isVerified: false, languages: body.preferredLanguages, skills: [] },
         })
       }
 
       return created
+    }).catch((err: unknown) => {
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw conflict('Unable to register this account', 'REGISTRATION_CONFLICT')
+      }
+      throw err
     })
+
+    if (body.role === 'mentor') return reply.code(202).send({ pending: true })
 
     // Give students a mentor immediately — an empty dashboard on day one is
     // how you lose them before the loop ever starts.
-    if (body.role === 'student') {
-      await assignInitialMentor(user.id).catch((err) => {
-        app.log.warn({ err, userId: user.id }, 'initial mentor assignment failed')
-      })
-    }
+    await assignInitialMentor(user.id).catch(() => {
+      app.log.warn({ userId: user.id }, 'initial mentor assignment failed')
+    })
 
     const token = await signFor(app, user.id)
     return reply.code(201).send(token)
   })
 
-  app.post('/login', async (request) => {
+  // Spend the same bcrypt cost on unknown addresses without a reusable password.
+  const dummyHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10)
+  app.post('/login', { onRequest: limitEndpoint('login') }, async (request, reply) => {
     const body = loginSchema.parse(request.body)
+    const release = await limitAccount(reply, body.email)
     const user = await prisma.user.findUnique({ where: { email: body.email } })
-    if (!user || !user.isActive) throw unauthorized('Invalid email or password')
-
-    const ok = await bcrypt.compare(body.password, user.passwordHash)
-    if (!ok) throw unauthorized('Invalid email or password')
+    const ok = await bcrypt.compare(body.password, user?.passwordHash ?? dummyHash)
+    if (!ok || !user?.isActive) throw unauthorized('Invalid email or password')
+    await release()
 
     return signFor(app, user.id)
   })
@@ -154,12 +162,17 @@ export async function authRoutes(app: FastifyInstance) {
   })
 }
 
-/** Builds the JWT payload, embedding profile ids so hot paths skip a lookup. */
+/** Builds the JWT payload, with profile IDs for client compatibility. */
 async function signFor(app: FastifyInstance, userId: string) {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
     include: { studentProfile: true, mentorProfile: true },
   })
+
+  if (!user.isActive) throw unauthorized()
+  if (user.role === 'mentor' && !user.mentorProfile?.isVerified) {
+    throw forbidden('Mentor approval required')
+  }
 
   const payload: AuthUser = {
     sub: user.id,

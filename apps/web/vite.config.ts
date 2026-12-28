@@ -8,12 +8,13 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // The API and the dev media files are proxied so the browser sees one
+    // Keep recordings out of Vite's workspace file server, including /@fs/.
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/.git/**', '**/storage/**', '**/.dev.vars*'] },
+    // The API and signed playback share one
     // origin. Video recording needs a secure context, and same-origin keeps
     // localhost qualifying as one without any TLS setup.
     proxy: {
       '/api': { target: 'http://localhost:4000', changeOrigin: true },
-      '/media': { target: 'http://localhost:4000', changeOrigin: true },
     },
   },
 })
