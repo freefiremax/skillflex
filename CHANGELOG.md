@@ -1,14 +1,22 @@
 # SkillFlex — build record
 
+## 2026-12-29 — Isolated Phase 01 rehearsal on kachra
+
+Resumed the separate test project. The original public-schema migration pair passed on disposable local PostgreSQL 19. Schema-adjusted copies passed twice in a private transaction on hosted PostgreSQL 17.11. All 17 synthetic rows survived, and the test schema disappeared after rollback. The four unrelated tables were left alone. The project remains active. No GitHub push or deployment. [Checks and limitations](docs/phase-01-security.md#step-5--separate-supabase-rehearsal-on-2026-12-29).
+
+## 2026-12-29 — Production connection confirmed, hosted testing stopped
+
+The owner confirmed that skillflex-staging serves the live site. This supersedes the earlier classification as isolated staging. The December 28 grants, RLS and two new tables persisted. The mentor and counter changes were rolled back. Before confirmation, a read-only check found 329 rows, 31 RLS-enabled tables, 89 valid indexes, 50 foreign keys and no client table or column privileges. An external backup, runtime role and application impact remain unverified. Corrected local documentation only after confirmation. No further access, rollback, push or deployment. See [the impact review](docs/phase-01-security.md#production-connection-confirmed-on-2026-12-29).
+
 ## 2026-12-28 — Phase 01 staging step 3 and integration review
 
-Restricted Supabase staging client grants, enabled RLS on all baseline tables and restored battle_attempts and support_messages. A rolled-back synthetic backend check passed. Rehearsed both application migrations twice and rolled them back. The original counts remained at 315 rows in total. See the [staging SQL and evidence](packages/db/prisma/staging/phase-01/README.md). Verify managed recovery and actual API credentials before considering a permanent cutover.
+Restricted client grants on the project then considered staging, enabled RLS on all baseline tables and restored battle_attempts and support_messages. A rolled-back synthetic backend check passed. Rehearsed both application migrations twice and rolled them back. The original counts remained at 315 rows in total. See the [staging SQL and evidence](packages/db/prisma/staging/phase-01/README.md). Verify managed recovery and actual API credentials before considering a permanent cutover.
 
 Rechecked the patch against 26a7135. Added the read-only preflight, rollback checks and historical staging SQL. Disabled Vercel Git deployment for the Phase 01 review branch. Reran the 24 application tests, the isolated legacy migration test and workspace type checks successfully. No database tests skipped. The earlier production bundle, Cloudflare, browser and audit results are recorded separately in the [integration report](docs/phase-01-security.md). Merge and deployment remain on hold.
 
 ## 2026-12-25 21:52 IST — Phase 01 staging step 2, hosted inspection
 
-Verified skillflex-staging through Supabase using read-only metadata and advisor checks. PostgreSQL 17.6 has all seven core tables. Two of the 31 legacy tables are absent. The Phase 01 column and counter table do not yet exist. Both client roles can read and write 24 tables without row-level security and hold TRUNCATE on all 29. Hold migrations pending access and recovery review. [Full inspection and next action](docs/phase-01-security.md#3-migrations-and-recovery). No application records or production projects were accessed and no hosted changes were made.
+Verified skillflex-staging through Supabase using read-only metadata and advisor checks. PostgreSQL 17.6 has all seven core tables. Two of the 31 legacy tables are absent. The Phase 01 column and counter table do not yet exist. Both client roles can read and write 24 tables without row-level security and hold TRUNCATE on all 29. Hold migrations pending access and recovery review. [Full inspection and next action](docs/phase-01-security.md#3-migrations-and-recovery). The inspection was read-only and did not query application records. The owner later identified this project as live.
 
 ## 2026-12-25 08:39 IST — Phase 01 staging step 1, local database rehearsal
 

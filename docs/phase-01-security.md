@@ -1,6 +1,6 @@
 # SkillFlex Phase 01 security review
 
-**Phase 01 remains PARTIAL. Hold merge and deployment.** Staging access was restricted and the two missing baseline tables were restored. The approval and counter migrations passed a rollback rehearsal and remain unapplied. Confirm managed recovery, the application role, account decisions and hosted behavior before rollout.
+**Phase 01 remains PARTIAL. Hold merge and deployment.** **Production boundary.** The owner confirmed on 2026-12-29 that `skillflex-staging` serves the live site. Do not connect to it or run any checks, migrations, restores or reversals there. Only use a separate database independently verified to have no live traffic, credentials, jobs or integrations. See the [impact review](#production-connection-confirmed-on-2026-12-29).
 
 ## 1. Implementation and audit
 
@@ -126,7 +126,7 @@ A fresh PostgreSQL 19 cluster used a private Unix socket with TCP disabled. The 
 
 ### Step 2 — Supabase read-only inspection, 2026-12-25
 
-**Decision — hold both migrations.** Supabase confirmed the user-designated project `skillflex-staging` in ap-south-1 was ACTIVE_HEALTHY. The project reference matched the supplied target. Only project metadata, PostgreSQL catalogs, privileges and security advisor results were read. No application records, tokens or production projects were accessed. No hosted changes were made.
+**Decision — hold both migrations.** Supabase confirmed the user-designated project `skillflex-staging` in ap-south-1 was ACTIVE_HEALTHY. The project reference matched the supplied target. Only project metadata, PostgreSQL catalogs, privileges and security advisor results were read. No application records or tokens were read in this step. This project was later confirmed to serve the live site. No hosted changes were made.
 
 | Check | Observed on staging |
 | --- | --- |
@@ -139,15 +139,33 @@ A fresh PostgreSQL 19 cluster used a private Unix socket with TCP disabled. The 
 
 Both roles can UPDATE users, org_memberships, student_profiles, mentor_profiles, mentor_assignments, submissions, feedback, media_assets and consent_records at the database permission level. The existing table-wide UPDATE on mentor_profiles would also cover a new isVerified column. If these tables are exposed to clients, this could bypass Fastify identity and approval checks. The inspection does not establish which operations the external Data API exposes or whether any data was accessed.
 
-### Step 3 — Staging baseline repair and rollback rehearsal, 2026-12-28
+### Step 3 — Changes on the project later confirmed live, 2026-12-28
 
 The [staging record and SQL](../packages/db/prisma/staging/phase-01/README.md) document the two changes that persist. The first restricted grants, including TRUNCATE and future table defaults for postgres. The second restored battle_attempts and support_messages with their keys and indexes. All 31 public tables have RLS. Neither anon nor authenticated retains table or column grants. The 31 informational no-policy findings match intentional client denial. The earlier inspection above describes the previous state.
 
 A synthetic backend read and write check as postgres passed, both client roles were denied reads and the transaction rolled back. The two additive application scripts ran twice with all three mentors defaulting to unverified and a test counter preserved on reapplication. Rollback removed both schema additions and the expiry index. Separate checks found the original counts unchanged on each of the 29 tables, totaling 315 rows, and both restored tables empty. These checks did not compare individual hosted row contents. No real account was approved or modified.
 
-**Next step** — Obtain evidence of an isolated restore from a managed backup and verify the actual application role. Test Fastify and the external Data API separately. Keep permanent migration and deployment on hold.
+### Production connection confirmed on 2026-12-29
 
-**Access for a later rehearsal.** Confirm no production routes or jobs use the target. Use the authorized Supabase connection or a temporary TLS session via STAGING_DATABASE_URL. The role needs CONNECT, USAGE and CREATE on public, ownership rights over mentor_profiles and any existing auth_limits table, plus sufficient read access for the agreed preservation checks. A database owner may instead run the checks and provide redacted results. For separate API credentials, use a staging-only session or a scoped role switch to exercise effective access. No production secret, account write, dashboard administrator access or cluster superuser is needed. Run read-only preflight first. If the target identity, restoration point, owners, client grants or backend policy are unclear, stop before applying DDL.
+The owner confirmed that this project serves the live website. The project name and earlier description did not establish isolation. Steps 2 and 3 cannot count as isolated hosted testing. The original bundle at 7402caa predates this correction.
+
+- On December 28 at about 07:30 UTC, migration 20261228073004 revoked public table grants from PUBLIC, anon and authenticated, restricted future table defaults for postgres in public and enabled RLS across the original 29 tables. At about 07:41 UTC, migration 20261228074152 created battle_attempts and support_messages with restrictive access. These changes persisted. The synthetic writes and both application migrations rolled back.
+- Before this confirmation, the December 29 read-only check found 31 tables with RLS, zero public table policies, no client table or column grants, 89 valid indexes, 50 foreign keys, no unvalidated table constraints and neither pending application change. The total was 329 rows. Counts alone cannot establish data integrity or the source of the increase. The inspection role was postgres. The Free plan was confirmed. An external backup and a successful isolated restore are unverified.
+- Clients relying on direct database grants or an API role subject to RLS could encounter permission errors or empty results. The source at 26a7135 uses Prisma. The deployed role and other consumers are unknown. There is no verified outage or evidence here of unauthorized access. Ask the operator to review existing errors since December 28, including SQLSTATE 42501, sign-in and save failures. Do not restore broad grants or drop the new tables. Escalate any live issue to the owner for a separate production decision.
+- No further queries or changes on this project. Select an independent target with synthetic fixtures, separate credentials and no production routes or jobs. Rehearse recovery there before permanent changes. Never transfer live accounts, secrets or media into the test environment.
+
+### Step 5 — Separate Supabase rehearsal on 2026-12-29
+
+**Limited pass.** The owner selected `kachra` for testing. Supabase resumed this separate Free project in Mumbai. It was active on PostgreSQL 17.11 when last checked. Resuming a paused project is not proof of backup recovery. No contact with the live project was made during this step.
+
+- The project already contained four unrelated public tables with RLS and eight policies. No Edge Functions, Auth accounts, buckets, cron extension, foreign servers, subscriptions, custom public DDL triggers or other application sessions were observed. No edge or function events appeared in the available 24-hour window, which included paused time. These observations cannot rule out external clients or previously issued credentials.
+- The test used only synthetic SkillFlex records. Prisma generated the 31-table baseline from 26a7135. The inputs included the partial indexes and the 17-row fixture from tests/migrations.test.mjs. The public-schema version passed locally on disposable PostgreSQL 19. The first local simulation of the separate schema stopped on the missing Supabase extensions namespace. Adding that empty namespace to the disposable simulation allowed the guard and all checks to pass.
+- On the hosted project, a single transaction created a private schema, sf_rehearsal_p01. A guard checked the target layout, and the client roles lacked schema usage. Test copies of both migration scripts used this schema in place of public, including catalog checks. The repository migrations remain unchanged. This was a rollback rehearsal as postgres, not a deployment or an exact hosted test of the public-schema scripts.
+- The initial default was false. A synthetic verification and a counter with two attempts survived reapplication. The expiry index was valid. All 32 test tables had RLS with no table or column privileges for anon or authenticated. Full legacy row comparisons across 31 tables passed after reapplication and again after savepoint recovery. The outer rollback removed the entire test schema.
+- A separate postflight found the same four public table names with RLS and eight policies, no test schema and no public mentor_profiles or auth_limits. The test did not read or write rows in the unrelated tables. Their contents were not compared.
+- Keep the existing public schema out of SkillFlex setup and testing. Before permanent changes, verify backup recovery and a dedicated application role in isolation. A real hosted backend, external Data API and private media tests are pending. Never direct a test service to the live project.
+
+**Access for a later rehearsal on an empty, dedicated target only.** Confirm no production routes or jobs use the target. Use the authorized Supabase connection or a temporary TLS session via STAGING_DATABASE_URL. The role needs CONNECT, USAGE and CREATE on public, ownership rights over mentor_profiles and any existing auth_limits table, plus sufficient read access for the agreed preservation checks. A database owner may instead run the checks and provide redacted results. For separate API credentials, use a staging-only session or a scoped role switch to exercise effective access. No production secret, account write, dashboard administrator access or cluster superuser is needed. Run read-only preflight first. If the target identity, restoration point, owners, client grants or backend policy are unclear, stop before applying DDL.
 
 ### Staging change procedure, pending approval
 
@@ -189,7 +207,7 @@ ROLLBACK;
 
 ## 5. Hosted verification gates
 
-Staging database metadata was verified in step 2 and SQL access was checked again in step 3. The application connection, private bucket, actual ingress and account inventory remain unverified. The repository defaults do not establish deployed settings. Keep secrets in backend platform bindings and out of Vite, logs and Git.
+Step 5 verified a separate hosted schema in a rolled-back transaction. A persistent staging environment has not been verified. Steps 2 and 3 involved the database now identified as live. The application connection, private bucket, actual ingress and account inventory remain unverified. The repository defaults do not establish deployed settings. Keep secrets in backend platform bindings and out of Vite, logs and Git.
 
 | Setting | Required state |
 | --- | --- |
@@ -209,10 +227,11 @@ Staging database metadata was verified in step 2 and SQL access was checked agai
 
 The review retained the Phase 01 controls, supporting tests and documentation. The attendance edits are fixture and race corrections only. Removed obsolete public media proxying and the permissive environment fallback. Closed sensitive error reporting, deferred Worker database startup until bindings load, restricted local file handling, and added migration compatibility checks. No product feature, attendance rule or scoring changes. The dependency changes include the minimum required major lines for the identified advisories.
 
-The review branch phase-01-staging-security starts at 26a7135. Review the changes in two commits.
+The review branch phase-01-staging-security starts at 26a7135. Review the changes in three commits.
 
 1. Keep dependencies, contracts, API and frontend controls, additive migrations, environment changes and their regression tests together.
 2. Review the staging SQL, rollback evidence, branch-specific Vercel setting, documentation and handoff together.
+3. Review the corrected production boundary and the isolated Supabase rehearsal results before any further testing.
 
 ### Proposed pull request
 
