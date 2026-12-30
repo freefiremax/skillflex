@@ -108,7 +108,7 @@ export async function submissionRoutes(app: FastifyInstance) {
       },
       include: {
         assignment: true,
-        student: { include: { user: true } },
+        student: { include: { user: { select: { name: true } } } },
         media: true,
       },
       orderBy: { submittedAt: 'asc' },
@@ -138,7 +138,7 @@ export async function submissionRoutes(app: FastifyInstance) {
       where: { id },
       include: {
         assignment: { include: { lesson: true } },
-        student: { include: { user: true } },
+        student: { include: { user: { select: { name: true } } } },
         media: true,
         feedback: true,
       },

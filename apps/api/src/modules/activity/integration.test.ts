@@ -1,7 +1,8 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import bcrypt from 'bcryptjs'
 import { randomUUID } from 'node:crypto'
-import { prisma } from '@skillflex/db'
+import { PrismaClient } from '@skillflex/db'
 import { buildApp } from '../../app.js'
 import {
   finalizeActivitySessionById,
@@ -16,6 +17,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
   const tag = `test_${randomUUID().slice(0, 8)}`
   let app: Awaited<ReturnType<typeof buildApp>>
 
+  let prisma: PrismaClient
   let orgAId = ''
   let orgBId = ''
   let cohortAId = ''
@@ -35,11 +37,25 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
   let classId = ''
   let registrationId = ''
 
+  const password = randomUUID()
+  async function login(email: string) {
+    const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } })
+    assert.equal(res.statusCode, 200)
+    return res.json().token as string
+  }
+
   before(async () => {
+    const passwordHash = await bcrypt.hash(password, 10)
     assert.equal(process.env.NODE_ENV, 'test')
     assert.equal(process.env.DATABASE_URL, process.env.TEST_DATABASE_URL,
       'Point both database URLs at the same isolated database before starting the test process')
     assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(process.env.TEST_DATABASE_URL!).hostname))
+    const fixture = new URL(process.env.TEST_DATABASE_URL!)
+    if (process.env.SF_LOCAL_FIXTURES === '1') {
+      assert.match(fixture.href, /^postgresql:\/\/sf9@localhost:55409\/phase_tests\?host=\/tmp\/sf9\.[a-zA-Z0-9]+$/)
+      fixture.username = 'postgres'
+    }
+    prisma = new PrismaClient({ datasourceUrl: fixture.href })
     app = await buildApp()
 
     const orgA = await prisma.organization.create({
@@ -59,7 +75,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     const sAUser = await prisma.user.create({
       data: {
         email: `student-a-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Student A',
         role: 'student',
       },
@@ -76,7 +92,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     const sBUser = await prisma.user.create({
       data: {
         email: `student-b-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Student B',
         role: 'student',
       },
@@ -93,35 +109,41 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     const mUser = await prisma.user.create({
       data: {
         email: `mentor-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Mentor One',
         role: 'mentor',
       },
     })
     mentorUserId = mUser.id
-    const m = await prisma.mentorProfile.create({
-      data: { userId: mentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
-    })
+    const [, m] = await prisma.$transaction([
+      prisma.$executeRaw`SET LOCAL skillflex.decision = 'identity_verified'`,
+      prisma.mentorProfile.create({
+        data: { userId: mentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
+      }),
+    ])
     mentorId = m.id
 
     const m2User = await prisma.user.create({
       data: {
         email: `mentor2-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Mentor Two',
         role: 'mentor',
       },
     })
     otherMentorUserId = m2User.id
-    const m2 = await prisma.mentorProfile.create({
-      data: { userId: otherMentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
-    })
+    const [, m2] = await prisma.$transaction([
+      prisma.$executeRaw`SET LOCAL skillflex.decision = 'identity_verified'`,
+      prisma.mentorProfile.create({
+        data: { userId: otherMentorUserId, isVerified: true, languages: ['en'], skills: ['self_introduction'] },
+      }),
+    ])
     otherMentorId = m2.id
 
     const admA = await prisma.user.create({
       data: {
         email: `admin-a-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Admin A',
         role: 'college_admin',
       },
@@ -134,7 +156,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     const admB = await prisma.user.create({
       data: {
         email: `admin-b-${tag}@example.com`,
-        passwordHash: 'hash',
+        passwordHash,
         name: 'Admin B',
         role: 'college_admin',
       },
@@ -195,16 +217,12 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
         },
       },
     })
+    await prisma.$disconnect()
     await app.close()
   })
 
   it('rejects session creation when feature flag is off by default', async () => {
-    const token = app.jwt.sign({
-      sub: studentAUserId,
-      email: `student-a-${tag}@example.com`,
-      role: 'student',
-      studentId: studentAId,
-    })
+    const token = await login(`student-a-${tag}@example.com`)
     const res = await app.inject({
       method: 'POST',
       url: '/api/activity/sessions',
@@ -296,12 +314,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
   })
 
   it('preserves external join attendedAt and isolates orgs and mentor ownership', async () => {
-    const studentAToken = app.jwt.sign({
-      sub: studentAUserId,
-      email: `student-a-${tag}@example.com`,
-      role: 'student',
-      studentId: studentAId,
-    })
+    const studentAToken = await login(`student-a-${tag}@example.com`)
     const joinRes = await app.inject({
       method: 'POST',
       url: `/api/live/classes/${classId}/join`,
@@ -309,18 +322,8 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     })
     assert.equal(joinRes.statusCode, 200)
 
-    const mentorToken = app.jwt.sign({
-      sub: mentorUserId,
-      email: `mentor-${tag}@example.com`,
-      role: 'mentor',
-      mentorId,
-    })
-    const otherMentorToken = app.jwt.sign({
-      sub: otherMentorUserId,
-      email: `mentor2-${tag}@example.com`,
-      role: 'mentor',
-      mentorId: otherMentorId,
-    })
+    const mentorToken = await login(`mentor-${tag}@example.com`)
+    const otherMentorToken = await login(`mentor2-${tag}@example.com`)
 
     // Other mentor cannot access unowned class attendance
     const forbiddenMentorRes = await app.inject({
@@ -370,11 +373,7 @@ describe('activity & attendance PostgreSQL integration', { skip: !SHOULD_RUN }, 
     assert.equal(patchStale.statusCode, 409)
 
     // Org B admin cannot see Org A's registrations/decisions
-    const adminBToken = app.jwt.sign({
-      sub: adminBUserId,
-      email: `admin-b-${tag}@example.com`,
-      role: 'college_admin',
-    })
+    const adminBToken = await login(`admin-b-${tag}@example.com`)
     const orgBReport = await app.inject({
       method: 'GET',
       url: '/api/orgs/attendance-report',

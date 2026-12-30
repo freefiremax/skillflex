@@ -39,7 +39,7 @@ import {
 
 /** Everything a student-facing serializer needs in one place. */
 const studentInclude = {
-  mentor: { include: { user: true } },
+  mentor: { include: { user: { select: { name: true } } } },
   recordingMedia: true,
   _count: { select: { registrations: true } },
 } as const
@@ -371,7 +371,7 @@ export async function liveRoutes(app: FastifyInstance) {
 
     const registrations = await prisma.liveClassRegistration.findMany({
       where: { classId: id },
-      include: { student: { include: { user: true, cohort: true } } },
+      include: { student: { include: { user: { select: { name: true } }, cohort: true } } },
       orderBy: { registeredAt: 'asc' },
     })
 

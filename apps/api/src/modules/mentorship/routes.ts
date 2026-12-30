@@ -69,8 +69,8 @@ export async function mentorshipRoutes(app: FastifyInstance) {
     const events = await prisma.mentorSwitchEvent.findMany({
       where: { studentId },
       include: {
-        fromMentor: { include: { user: true } },
-        toMentor: { include: { user: true } },
+        fromMentor: { include: { user: { select: { name: true } } } },
+        toMentor: { include: { user: { select: { name: true } } } },
       },
       orderBy: { createdAt: 'desc' },
     })
@@ -118,7 +118,7 @@ export async function mentorshipRoutes(app: FastifyInstance) {
     const mentorId = currentMentorId(request)
     const assignments = await prisma.mentorAssignment.findMany({
       where: { mentorId, endedAt: null },
-      include: { student: { include: { user: true, cohort: true } } },
+      include: { student: { include: { user: { select: { name: true } }, cohort: true } } },
       orderBy: { startedAt: 'desc' },
     })
 
@@ -159,7 +159,7 @@ export async function mentorshipRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string }
     const mentor = await prisma.mentorProfile.findUnique({
       where: { id, ...verifiedMentor },
-      include: { user: true },
+      include: { user: { select: { name: true } } },
     })
     if (!mentor) throw notFound('Mentor not found')
 

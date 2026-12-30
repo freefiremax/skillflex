@@ -72,7 +72,7 @@ export async function progressRoutes(app: FastifyInstance) {
       where: { id: studentId },
       include: {
         cohort: { include: { org: true } },
-        user: true,
+        user: { select: { name: true } },
       },
     })
     if (!profile) throw notFound('Student profile not found')
@@ -90,7 +90,7 @@ export async function progressRoutes(app: FastifyInstance) {
     // All students in the same org, via cohort membership.
     const peers = await prisma.studentProfile.findMany({
       where: { cohort: { orgId } },
-      include: { user: true },
+      include: { user: { select: { name: true } } },
     })
 
     // Compute effort for each — bounded loop over one college's cohort, so an

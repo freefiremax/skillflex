@@ -26,8 +26,9 @@ it('rejects unexpected roles, privileged properties and invalid enrollment field
 })
 
 describe('security with Fastify and disposable PostgreSQL', { skip: !process.env.TEST_DATABASE_URL }, () => {
+  let auditStart
   let app, prisma, storage, org, otherOrg, admin, platform, owner, other, pending, mentor, next
-  let mentorId, nextId, pendingId, studentId, assignmentId, mediaId, trackId
+  let mentorId, nextId, pendingId, studentId, assignmentId, mediaId, trackId, lessonId
   const headers = (token) => token ? { authorization: 'Bearer ' + token } : {}
   async function call(method, url, code, token, payload, extra = {}) {
     const res = await app.inject({ method, url: '/api' + url, headers: headers(token), payload, ...extra })
@@ -53,11 +54,18 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(process.env.TEST_DATABASE_URL).hostname))
     storage = await mkdtemp(join(tmpdir(), 'skillflex-test-'))
     Object.assign(process.env, {
-      STORAGE_DIR: storage, MEDIA_PROVIDER: 'local', JWT_SECRET: randomUUID(),
+      ACTIVITY_TRACKING_ENABLED: 'true', STORAGE_DIR: storage, MEDIA_PROVIDER: 'local', JWT_SECRET: randomUUID(),
       AUTH_REGISTER_PER_IP: '20', AUTH_LOGIN_PER_IP: '50', AUTH_LOGIN_FAILURES: '3',
       AUTH_LOGIN_WINDOW_SECONDS: '3', AUTH_REGISTER_WINDOW_SECONDS: '3600', AUTH_GLOBAL_PER_MINUTE: '600',
     })
-    ;({ prisma } = await import('@skillflex/db'))
+    const { PrismaClient } = await import('@skillflex/db')
+    const fixture = new URL(process.env.TEST_DATABASE_URL)
+    if (process.env.SF_LOCAL_FIXTURES === '1') {
+      assert.match(fixture.href, /^postgresql:\/\/sf9@localhost:55409\/phase_tests\?host=\/tmp\/sf9\.[a-zA-Z0-9]+$/)
+      fixture.username = 'postgres'
+    }
+    prisma = new PrismaClient({ datasourceUrl: fixture.href })
+    ;[{ start: auditStart }] = await prisma.$queryRaw`SELECT clock_timestamp() AS start`
     const { buildApp } = await import('../apps/api/src/app.ts')
     app = await buildApp()
     const passwordHash = await bcrypt.hash(password, 10)
@@ -72,10 +80,13 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     await prisma.orgMembership.create({ data: {
       user: { connect: { email: email('college_admin') } }, role: 'college_admin', org: { connect: { id: org.id } },
     } })
+    await get('/auth/me', 401, admin)
+    admin = await login('college_admin')
     const track = await prisma.track.create({ data: { slug: tag, title: 'Testing', isPublished: true } })
     trackId = track.id
     const module = await prisma.module.create({ data: { title: 'Test', trackId } })
     const lesson = await prisma.lesson.create({ data: { moduleId: module.id, title: 'Lesson' } })
+    lessonId = lesson.id
     assignmentId = (await prisma.assignment.create({ data: {
       lessonId: lesson.id, title: 'Test', brief: 'Practice', rubric: [{ key: 'voice', max: 5, label: 'Voice' }],
     } })).id
@@ -110,11 +121,14 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     assert.equal(applicant.isVerified, false)
     await login('pending', 403)
     pending = app.jwt.sign({ sub: applicant.userId, role: 'mentor', mentorId: pendingId, email: email('pending') })
-    for (const path of ['/mentorship/students', '/submissions/queue', '/auth/me']) await get(path, 403, pending)
-    await call('PATCH', '/mentorship/profile', 403, pending, { isVerified: true })
+    for (const path of ['/mentorship/students', '/submissions/queue', '/auth/me']) await get(path, 401, pending)
+    await call('PATCH', '/mentorship/profile', 401, pending, { isVerified: true })
     const approved = await createMentor('mentor')
     mentorId = approved.id
-    await prisma.mentorProfile.update({ where: { id: mentorId }, data: { isVerified: true } })
+    await prisma.$transaction([
+      prisma.$executeRaw`SET LOCAL skillflex.decision = 'identity_verified'`,
+      prisma.mentorProfile.update({ where: { id: mentorId }, data: { isVerified: true } }),
+    ])
     mentor = await login('mentor')
     await call('PATCH', '/mentorship/profile', 400, mentor, { role: 'platform_admin' })
     await call('PATCH', '/mentorship/profile', 400, mentor, { isVerified: true })
@@ -127,6 +141,7 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     assert.equal((await get('/mentorship/me', 200, owner)).mentor.id, mentorId)
     assert.ok(!(await get('/mentorship/mentors', 200, owner)).mentors.some(m => m.id === pendingId))
     await get('/mentorship/mentors/' + pendingId, 404, owner)
+    assert.equal((await get('/mentorship/mentors/' + mentorId, 200, owner)).id, mentorId)
     await call('POST', '/mentorship/switch', 404, owner, { toMentorId: pendingId, reasonCode: 'other' })
     await register({ ...student, email: student.email.toUpperCase() }, 409)
     assert.ok(await login('student'))
@@ -135,8 +150,87 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     assert.equal((await get('/mentorship/me', 200, other)).mentor.id, mentorId)
     const second = await createMentor('second')
     nextId = second.id
-    await prisma.mentorProfile.update({ where: { id: nextId }, data: { isVerified: true } })
+    await prisma.$transaction([
+      prisma.$executeRaw`SET LOCAL skillflex.decision = 'identity_verified'`,
+      prisma.mentorProfile.update({ where: { id: nextId }, data: { isVerified: true } }),
+    ])
     next = await login('second')
+  })
+
+  it('reads the student workspace and rejects student access to administrative records', async () => {
+    for (const path of ['/curriculum/tracks', '/curriculum/lessons/' + lessonId,
+      '/curriculum/assignments/' + assignmentId, '/curriculum/my-week', '/plans/current', '/plans/history',
+      '/mentorship/history', '/consent', '/consent/export', '/activity/me', '/progress/me',
+      '/progress/leaderboard', '/practice/summary', '/battles/summary', '/support/history',
+      '/live/classes', '/live/next', '/live/my-classes', '/live/recordings']) await get(path, 200, owner)
+    await call('POST', '/consent', 201, owner, { scope: 'video_recording', granted: true })
+    await get('/orgs/report', 403, owner)
+    await get('/mentorship/health', 403, owner)
+    await get('/mentorship/students', 200, mentor)
+    await get('/mentorship/health/me', 200, mentor)
+    await get('/live/mentor/classes', 200, mentor)
+  })
+
+  it('allows scoped reporting and authorized platform operations', async () => {
+    await get('/orgs/report', 200, admin)
+    await get('/orgs/attendance-report', 200, admin)
+    const outside = await prisma.cohort.create({ data: { orgId: otherOrg.id, name: 'Other', year: 2026 } })
+    await get('/orgs/attendance-report?cohortId=' + outside.id, 403, admin)
+    const denied = await prisma.$queryRaw`SELECT institution_id FROM sf_audit.events
+      WHERE kind='cross_institution_denied' AND target_id=${outside.id}`
+    assert.equal(denied[0]?.institution_id, otherOrg.id)
+    await call('POST', '/orgs/cohorts', 201, admin, { name: 'Synthetic', year: 2026 })
+    await get('/mentorship/health', 200, platform)
+    await call('POST', '/curriculum/tracks', 403, admin, { title: 'Forbidden', slug: tag })
+    const track = await call('POST', '/curriculum/tracks', 201, platform, { title: 'Extra', slug: tag + '-extra' })
+    await prisma.track.delete({ where: { id: track.id } })
+    await call('POST', '/curriculum/assignments', 201, platform, {
+      lessonId, title: 'Practice', brief: 'Introduce yourself', rubric: [{ key: 'voice', label: 'Voice', max: 5 }],
+    })
+  })
+
+  it('records effort, support and a mentor-led class with scoped controls', async () => {
+    await call('POST', '/practice/attempts', 201, owner, { word: 'test', matched: true })
+    await call('POST', '/battles/attempts', 201, owner, { mode: 'quiz', score: 1, total: 2 })
+    await call('POST', '/support/chat', 201, owner, { message: 'Where is my feedback?' })
+    const cls = await call('POST', '/live/classes', 201, mentor, {
+      title: 'Synthetic class', scheduledAt: new Date(Date.now() + 60000).toISOString(),
+    })
+    const path = '/live/classes/' + cls.id
+    await call('PATCH', path, 200, mentor, { title: 'Updated class' })
+    await call('POST', path + '/register', 200, owner)
+    await call('DELETE', path + '/register', 200, owner)
+    await call('POST', path + '/register', 200, owner)
+    await call('POST', path + '/start', 200, mentor)
+    await call('POST', path + '/end', 200, mentor)
+  })
+
+  it('restricts activity status, checkpoint and finish operations to the student', async () => {
+    const { sessionId } = await call('POST', '/activity/sessions', 200, owner, { lessonId })
+    const path = '/activity/sessions/' + sessionId
+    const batch = { version: 1, samples: [
+      { slot: 0, sampledAt: new Date().toISOString(), signal: 'activity', evidence: 'player_progress' },
+    ] }
+    await get(path, 403, other)
+    await call('POST', path + '/checkpoints', 403, other, batch)
+    await call('POST', path + '/finish', 403, other)
+    await get(path, 200, owner)
+    await call('POST', path + '/checkpoints', 200, owner, batch)
+    await call('POST', path + '/finish', 200, owner)
+  })
+
+  it('permits mentor class detail, recording publication, withdrawal and cancellation', async () => {
+    const { id } = await call('POST', '/live/classes', 201, mentor, {
+      title: 'Recording class', scheduledAt: new Date(Date.now() + 60000).toISOString(),
+    })
+    const path = '/live/classes/' + id
+    await get('/live/mentor/classes/' + id, 200, mentor)
+    const { mediaId } = await call('POST', '/media', 201, mentor, { kind: 'lecture_recording' })
+    await upload(mediaId, mentor, 200)
+    await call('POST', path + '/recording', 200, mentor, { mediaId, durationSeconds: 60 })
+    await call('DELETE', path + '/recording', 200, mentor)
+    await call('DELETE', path, 200, mentor)
+    await call('POST', '/live/mentor/recordings', 201, mentor, { mediaId, language: 'en', title: 'Practice' })
   })
 
   it('protects upload selection, owner playback, ranges and signature expiry', async () => {
@@ -169,7 +263,7 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     assert.equal((await app.inject({ url: url.replace(/expires=\d+/, 'expires=1') })).statusCode, 404)
     assert.equal((await app.inject({ url: '/media/submissions/' + mediaId + '.webm' })).statusCode, 404)
     await get(path, 401)
-    await get(path, 403, pending)
+    await get(path, 401, pending)
     const absent = await get('/media/missing', 404, owner)
     for (const token of [admin, platform, other, mentor, next]) {
       assert.deepEqual(await get(path, 404, token), absent)
@@ -203,8 +297,15 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     await get(path, 404, next)
     await get('/submissions/' + id, 200, mentor)
     const feedback = await call('POST', '/feedback', 201, mentor, {
-      submissionId: id, freeform: 'Try a brief pause after the introduction.', rubricScores: { voice: 4 },
+      submissionId: id, nextStep: 'Repeat with pauses', freeform: 'Try a brief pause after the introduction.', rubricScores: { voice: 4 },
     })
+    await get('/feedback/mine', 200, owner)
+    await get('/submissions/mine', 200, owner)
+    const { plan } = await get('/plans/current', 200, owner)
+    assert.ok(plan.derivedFromHumanFeedback)
+    const item = '/plans/' + plan.id + '/items/0'
+    await call('PATCH', item, 404, other, { done: true })
+    await call('PATCH', item, 200, owner, { done: true })
     const switchTo = (toMentorId, reasonCode, code) =>
       call('POST', '/mentorship/switch', code, owner, { toMentorId, reasonCode })
     await switchTo(nextId, 'initial_assignment', 400)
@@ -217,9 +318,27 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     const history = await get('/feedback/' + feedback.id, 200, mentor)
     assert.equal(history.playbackUrl, null)
     assert.ok(history.freeform)
-    await prisma.mentorProfile.update({ where: { id: nextId }, data: { isVerified: false } })
-    await get(path, 403, next)
-    await get('/submissions/queue', 403, next)
+    // Keep the original student's switch intact for the verification revocation test.
+    const another = (await get('/auth/me', 200, other)).student.id
+    await call('POST', '/mentorship/switch', 200, other, { toMentorId: nextId, reasonCode: 'other' })
+    const week = 7 * 86400_000
+    for (const [age, code] of [[week - 60000, 429], [week + 60000, 200]]) {
+      await prisma.mentorSwitchEvent.updateMany({
+        where: { studentId: another, reasonCode: 'other' },
+        data: { createdAt: new Date(Date.now() - age) },
+      })
+      await call('POST', '/mentorship/switch', code, other, { toMentorId: mentorId, reasonCode: 'other' })
+    }
+    const withdrawal = await call('POST', '/consent', 201, other, { scope: 'video_recording', granted: false })
+    assert.ok(withdrawal.scheduledForDeletion > 0)
+    const scheduled = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: secondClip } })
+    assert.ok(Math.abs(scheduled.retentionUntil.getTime() - Date.now() - week) < 60000)
+    await prisma.$transaction([
+      prisma.$executeRaw`SET LOCAL skillflex.decision = 'access_withdrawn'`,
+      prisma.mentorProfile.update({ where: { id: nextId }, data: { isVerified: false } }),
+    ])
+    await get(path, 401, next)
+    await get('/submissions/queue', 401, next)
     await prisma.mediaAsset.update({ where: { id: mediaId }, data: { retentionUntil: new Date(0) } })
     await get(path, 404, owner)
   })
@@ -251,11 +370,32 @@ describe('security with Fastify and disposable PostgreSQL', { skip: !process.env
     const { id } = await call('POST', '/live/recorded-lectures', 201, mentor, { mediaId, language: 'en', title: 'Practice' })
     const path = '/live/classes/' + id
     assert.ok((await get(path, 200, owner)).class.recordingPlaybackUrl)
-    await prisma.liveClassRegistration.create({ data: { classId: id, studentId } })
+    await call('POST', '/live/recordings/' + id + '/progress', 200, owner, { watchedSeconds: 5 })
     await prisma.liveClass.update({ where: { id }, data: { orgId: otherOrg.id } })
     await get(path, 404, owner)
     assert.ok(!(await get('/live/my-classes', 200, owner)).past.some(row => row.id === id))
     assert.ok((await get(path, 200, other)).class.recordingPlaybackUrl)
+  })
+
+  it('audits registration, operator provisioning, privileged writes and protected denials', async () => {
+    const events = await prisma.$queryRaw`SELECT kind, actor_id, actor_role, target_id, institution_id, request_id, outcome
+      FROM sf_audit.events WHERE occurred_at >= ${auditStart}`
+    for (const kind of ['mentor_registered','mentor_approved','mentor_revoked','approval_denied',
+      'privilege_denied','admin_denied','recording_denied','assignment_denied','former_mentor_denied',
+      'organization_created','cohort_created','track_created','assignment_created']) {
+      assert.ok(events.some(e => e.kind === kind), kind)
+    }
+    const provisioned = await prisma.$queryRaw`SELECT count(*)::int AS n FROM sf_audit.events e
+      JOIN public.users u ON u.id=e.target_id WHERE e.kind='admin_provisioned'
+      AND u.email=${email('platform_admin')}`
+    assert.equal(provisioned[0].n, 1)
+    if (process.env.SF_LOCAL_FIXTURES === '1') {
+      const id = (await get('/auth/me', 200, platform)).id
+      assert.ok(events.some(e => e.kind === 'organization_created' && e.target_id === org.id &&
+        e.actor_id === id && e.actor_role === 'platform_admin' && e.request_id))
+    }
+    assert.ok(events.some(e => e.kind === 'former_mentor_denied' && e.outcome === 'denied'))
+    assert.ok(events.some(e => e.kind === 'institution_denied'))
   })
 
   it('throttles unknown and known accounts across IPs, including concurrent attempts and cooldown', async () => {

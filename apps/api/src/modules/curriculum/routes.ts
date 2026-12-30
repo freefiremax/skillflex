@@ -1,3 +1,4 @@
+import { administrativeWrite } from '../../lib/audit.js'
 import type { FastifyInstance } from 'fastify'
 import { type MediaAsset, prisma, readObjectList, readRecord } from '@skillflex/db'
 import {
@@ -234,7 +235,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
 
   app.post('/tracks', { preHandler: requireRole('platform_admin') }, async (request, reply) => {
     const body = createTrackSchema.parse(request.body)
-    const track = await prisma.track.create({ data: body })
+    const track = await administrativeWrite(request, tx => tx.track.create({ data: body }))
     return reply.code(201).send({ id: track.id, slug: track.slug })
   })
 
@@ -243,7 +244,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
     const lesson = await prisma.lesson.findUnique({ where: { id: body.lessonId } })
     if (!lesson) throw notFound('Lesson not found')
 
-    const assignment = await prisma.assignment.create({
+    const assignment = await administrativeWrite(request, tx => tx.assignment.create({
       data: {
         lessonId: body.lessonId,
         title: body.title,
@@ -251,7 +252,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
         rubric: body.rubric,
         maxDurationSeconds: body.maxDurationSeconds,
       },
-    })
+    }))
     return reply.code(201).send({ id: assignment.id })
   })
 }

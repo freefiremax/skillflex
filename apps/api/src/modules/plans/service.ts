@@ -38,7 +38,7 @@ export async function buildWeeklyPlan(studentId: string) {
 
   const recentFeedback = await prisma.feedback.findMany({
     where: { submission: { studentId } },
-    include: { submission: { include: { assignment: true } }, mentor: { include: { user: true } } },
+    include: { submission: { include: { assignment: true } }, mentor: { include: { user: { select: { name: true } } } } },
     orderBy: { createdAt: 'desc' },
     take: 5,
   })

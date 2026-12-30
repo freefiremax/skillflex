@@ -19,8 +19,8 @@ declare module 'fastify' {
 
 declare module '@fastify/jwt' {
   interface FastifyJWT {
-    payload: AuthUser
-    user: AuthUser
+    payload: AuthUser & { sid: string }
+    user: AuthUser & { sid: string; exp: number }
   }
 }
 
@@ -40,36 +40,61 @@ export const forbidden = (m = 'Not allowed') => new HttpError(403, m)
 export const notFound = (m = 'Not found') => new HttpError(404, m)
 export const conflict = (m: string, code?: string) => new HttpError(409, m, code)
 
-/** preHandler: requires a valid token, populates request.auth. */
-export async function requireAuth(request: FastifyRequest, _reply: FastifyReply) {
+interface Identity {
+  id: string
+  email: string
+  name: string
+  role: Role
+  studentId: string | null
+  mentorId: string | null
+}
+interface Profile {
+  org: { id: string; name: string } | null
+  student: { id: string; preferredLanguages: unknown; cohort: string | null } | null
+  mentor: {
+    id: string; headline: string | null; bio: string | null; languages: unknown; skills: unknown
+    maxActiveStudents: number; isAcceptingStudents: boolean
+  } | null
+}
+
+// Logout accepts an already removed session, but still needs an authentic token.
+export async function verifyToken(request: FastifyRequest) {
   try {
     await request.jwtVerify()
+    const { sub, role, sid, exp } = request.user
+    if (typeof sub === 'string' && sub && ROLES.includes(role) && Number.isSafeInteger(exp)
+      && exp > Date.now() / 1000 && typeof sid === 'string'
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sid)) {
+      return { sub, role, sid }
+    }
   } catch {
+    // Do not include token parser errors or headers in logs.
+  }
+  request.log.warn('auth.token_rejected')
+  throw unauthorized()
+}
+
+export async function resolveSession(request: FastifyRequest, details: true): Promise<Identity & Profile>
+export async function resolveSession(request: FastifyRequest, details: false): Promise<Identity>
+export async function resolveSession(request: FastifyRequest, details: boolean) {
+  const { sub, role, sid } = await verifyToken(request)
+  const [row] = await prisma.$queryRaw<Array<{ account: (Identity & Partial<Profile>) | null }>>`
+    SELECT sf_auth.resolve(${sid}::uuid, ${sub}, ${details}) AS account
+  `
+  const account = row?.account
+  if (!account || account.role !== role) {
+    request.log.warn('auth.session_rejected')
     throw unauthorized()
   }
-
-  // The token identifies the caller. Recheck privileges and profile IDs on every request.
-  const { sub, role } = request.user
-  if (typeof sub !== 'string' || !sub || !ROLES.includes(role)) throw unauthorized()
-  const account = await prisma.user.findUnique({
-    where: { id: sub },
-    select: {
-      email: true, role: true, isActive: true,
-      studentProfile: { select: { id: true } },
-      mentorProfile: { select: { id: true, isVerified: true } },
-    },
-  })
-  if (!account?.isActive || account.role !== role) throw unauthorized()
   const auth: AuthUser = { sub, role, email: account.email }
-  if (role === 'mentor') {
-    if (!account.mentorProfile?.isVerified) throw forbidden('Mentor approval required')
-    auth.mentorId = account.mentorProfile.id
-  }
-  if (role === 'student') {
-    if (!account.studentProfile) throw unauthorized()
-    auth.studentId = account.studentProfile.id
-  }
+  if (role === 'mentor' && account.mentorId) auth.mentorId = account.mentorId
+  if (role === 'student' && account.studentId) auth.studentId = account.studentId
   request.auth = auth
+  return account
+}
+
+export async function requireAuth(request: FastifyRequest, _reply: FastifyReply) {
+  await resolveSession(request, false)
 }
 
 /** preHandler factory: requires auth AND one of the given roles. */

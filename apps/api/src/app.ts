@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { auditDenial } from './lib/audit.js'
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify'
 import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
@@ -27,14 +29,17 @@ import { activityRoutes } from './modules/activity/routes.js'
 export async function buildApp() {
   loadEnv()
   const app = Fastify({
+    requestIdHeader: false,
+    genReqId: () => randomUUID(),
     // Playback URLs contain short-lived bearer capabilities.
     logger: { level: 'info', serializers: {
-      req: (req) => ({ method: req.method, url: req.url?.split('?')[0] }),
+      req: (req) => ({ method: req.method, route: req.routeOptions?.url }),
     } },
     trustProxy: false,
     bodyLimit: 1_048_576, // 1 MB for JSON; video goes through multipart
   })
 
+  app.addHook('onSend', auditDenial)
   app.addHook('onRequest', async (_request, reply) => {
     reply.header('Cache-Control', 'private, no-store')
   })

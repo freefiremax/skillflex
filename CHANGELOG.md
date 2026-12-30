@@ -1,5 +1,27 @@
 # SkillFlex — build record
 
+## 2026-12-30 — Phase 01 step 10
+
+Added private audit SQL, eight transactional triggers, sampled denial logging, server correlation, actor context for privileged writes, structured operator decisions and integrity, recovery and privacy tests. See [Step 10](docs/phase-01-security.md#step-10--durable-security-audit). All 53 automated tests, browser smoke, TypeScript and production build passed. Both dependency audits returned zero findings. Local synthetic cleanup verified and cumulative patch replay checked. No hosted verification or production access. Phase 01 remains partial.
+
+## 2026-12-30 — Phase 01 step 9
+
+Narrowed nine API projections and split fixture access from the application in both integration suites. Added a socket-only permission fixture, direct denial assertions and workflow tests covering the seven-day switch boundary, withdrawal, activity, reporting and lectures. Preserved existing session controls.
+
+**Step 9 · 2026-12-30 · Phase 01 PARTIAL.** Hosted verification is blocked without a dedicated target and secure STAGING_DATABASE_URL. Restricted local PostgreSQL passed 45 automated tests (29 business/security, 14 authentication, one migration and one direct boundary test). Chromium logout, both local jobs, four workspace type checks and production build passed. Both audits returned zero findings. A separate resubmission diagnostic accepted two replacements on one row and rejected both follow-up evaluations. Preserve that pre-existing issue for Phase 02. No product-policy changes. Cleanup independently verified. See [Step 9](docs/phase-01-security.md#step-9--restricted-business-workflows). Prior entries below are historical.
+
+## 2026-12-30 — Phase 01 step 8, restricted authentication and permanent session revocation
+
+Reproduced the restricted users lookup failure and four token replay cases. Added the private SQL authentication boundary, bcrypt verification, per-login sessions, transactional revocation, server logout, browser cleanup, sanitized events, revised session and credential constraints, restricted role tests and recovery checks. See [Step 8](docs/phase-01-security.md#step-8--restricted-authentication-and-permanent-session-revocation) for the migration, security review, file list and results. The final local run passed 24 application tests, one legacy migration test and 14 restricted tests. All four type checks, production build and Chromium logout replay passed. Both npm audits returned zero findings. Cleanup verified. Hosted recovery and restricted business flows remain open. No rollout, Step 9 or Phase 02.
+
+## 2026-12-30 — Phase 01 step 7, administrator and mentor verification
+
+[Step 7](docs/phase-01-security.md#step-7--administrator-and-mentor-account-review-on-2026-12-30) used only synthetic accounts in a dedicated local PostgreSQL cluster. The 24 existing security tests, separate migration test, four workspace type checks and production build passed. Chromium confirmed client logout. Of 191 additional checks, 186 passed, four exposed bearer reuse and one full login was blocked under the unchanged restricted grants. Cross-college mentoring and switching passed. Documented the approval and audit gaps and real-account reconciliation procedure. Verified cleanup and retained sanitized evidence. No hosted access or account changes outside the disposable test databases. Step 8 awaits approval.
+
+## 2026-12-30 — Phase 01 step 6, logical recovery and restricted access
+
+Recovered all 19 synthetic records into a separate private schema on kachra. Verified structure, grants, RLS, counter operations and access denials, then confirmed cleanup. A disposable local Prisma login passed the concurrency and access checks. The [test record](docs/phase-01-security.md#step-6--logical-recovery-and-restricted-access-on-2026-12-30) covers the local digest and timing checks, plus the remaining provider recovery and deployed login gates. No application changes, production access or deployment.
+
 ## 2026-12-29 — Isolated Phase 01 rehearsal on kachra
 
 Resumed the separate test project. The original public-schema migration pair passed on disposable local PostgreSQL 19. Schema-adjusted copies passed twice in a private transaction on hosted PostgreSQL 17.11. All 17 synthetic rows survived, and the test schema disappeared after rollback. The four unrelated tables were left alone. The project remains active. No GitHub push or deployment. [Checks and limitations](docs/phase-01-security.md#step-5--separate-supabase-rehearsal-on-2026-12-29).

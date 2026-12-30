@@ -1,3 +1,4 @@
+import { administrativeWrite } from '../../lib/audit.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { prisma, readList, readObjectList, readRecord } from '@skillflex/db'
 import {
@@ -30,7 +31,7 @@ export async function orgRoutes(app: FastifyInstance) {
     const existing = await prisma.organization.findUnique({ where: { slug: body.slug } })
     if (existing) throw conflict('That college code is taken', 'SLUG_TAKEN')
 
-    const org = await prisma.$transaction(async (tx) => {
+    const org = await administrativeWrite(request, async (tx) => {
       const created = await tx.organization.create({
         data: { name: body.name, slug: body.slug, state: body.state ?? null, city: body.city ?? null },
       })
@@ -48,9 +49,9 @@ export async function orgRoutes(app: FastifyInstance) {
     const orgId = await adminOrgId(request)
     const body = createCohortSchema.parse(request.body)
 
-    const cohort = await prisma.cohort.create({
+    const cohort = await administrativeWrite(request, tx => tx.cohort.create({
       data: { orgId, name: body.name, year: body.year },
-    })
+    }))
     return reply.code(201).send({ id: cohort.id })
   })
 
@@ -62,14 +63,15 @@ export async function orgRoutes(app: FastifyInstance) {
       where: { orgId, role: 'student' },
       include: {
         user: {
-          include: {
+          select: {
+            name: true, email: true,
             studentProfile: {
               include: {
                 cohort: true,
                 submissions: { include: { feedback: true } },
                 mentorAssignments: {
                   where: { endedAt: null },
-                  include: { mentor: { include: { user: true } } },
+                  include: { mentor: { include: { user: { select: { name: true } } } } },
                 },
               },
             },
@@ -110,7 +112,7 @@ export async function orgRoutes(app: FastifyInstance) {
     const studentIds = (
       await prisma.orgMembership.findMany({
         where: { orgId, role: 'student' },
-        include: { user: { include: { studentProfile: true } } },
+        include: { user: { select: { studentProfile: true } } },
       })
     )
       .map((m) => m.user.studentProfile?.id)
@@ -248,7 +250,7 @@ export async function orgRoutes(app: FastifyInstance) {
           ? { user: { studentProfile: { cohortId: query.cohortId } } }
           : {}),
       },
-      include: { user: { include: { studentProfile: { select: { id: true } } } } },
+      include: { user: { select: { studentProfile: { select: { id: true } } } } },
     })
 
     const studentIds = memberships

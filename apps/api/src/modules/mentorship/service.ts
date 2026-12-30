@@ -26,7 +26,7 @@ export async function mentorHasCapacity(mentorId: string): Promise<boolean> {
 export async function currentMentorFor(studentId: string) {
   return prisma.mentorAssignment.findFirst({
     where: { studentId, endedAt: null },
-    include: { mentor: { include: { user: true } } },
+    include: { mentor: { include: { user: { select: { name: true, isActive: true, role: true } } } } },
     orderBy: { startedAt: 'desc' },
   })
 }
@@ -45,7 +45,7 @@ export async function assignInitialMentor(userId: string) {
   const langs = readList(student.preferredLanguages) as Language[]
   const candidates = await prisma.mentorProfile.findMany({
     where: { ...verifiedMentor, isAcceptingStudents: true },
-    include: { user: true },
+    include: { user: { select: { name: true } } },
   })
 
   const ranked = (
@@ -156,7 +156,7 @@ export async function switchMentor(input: {
 export async function searchMentors(filter: { language?: Language; skill?: string; q?: string }) {
   const mentors = await prisma.mentorProfile.findMany({
     where: { ...verifiedMentor, isAcceptingStudents: true },
-    include: { user: true },
+    include: { user: { select: { name: true } } },
   })
 
   const results = await Promise.all(

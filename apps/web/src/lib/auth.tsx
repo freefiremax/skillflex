@@ -53,13 +53,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   async function load() {
-    if (!getToken()) {
+    const token = getToken()
+    if (!token) {
       setMe(null)
       setLoading(false)
       return
     }
     try {
       const data = await api.get<Me>('/auth/me')
+      if (token !== getToken()) return
       setMe(data)
       setAuthError(null)
       // Default the UI language to the user's first preferred language (student or mentor)
@@ -134,7 +136,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(true)
         await load()
       },
-      signOut() {
+      async signOut() {
+        const token = getToken()
+        let confirmed = true
+        if (token) {
+          try {
+            await api.post('/auth/logout')
+          } catch (error) {
+            confirmed = error instanceof ApiRequestError && error.status === 401
+          }
+        }
+        if (getToken() && token !== getToken()) return
         queries.clear()
         setToken(null)
         localStorage.removeItem(LANG_KEY)
@@ -145,6 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setMe(null)
         setAuthError(null)
+        if (!confirmed) window.alert('Signed out on this device. The server could not confirm logout. A copied token may still work.')
       },
       refresh: load,
     }),

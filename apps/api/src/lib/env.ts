@@ -46,7 +46,10 @@ const envSchema = z.object({
   AUTH_LOGIN_WINDOW_SECONDS: z.coerce.number().int().min(1).max(1000000).default(900),
   AUTH_REGISTER_WINDOW_SECONDS: z.coerce.number().int().min(1).max(1000000).default(3600),
   AUTH_GLOBAL_PER_MINUTE: z.coerce.number().int().min(1).max(1000000).default(600),
-  JWT_EXPIRES_IN: z.string().default('7d'),
+  JWT_EXPIRES_IN: z.string().regex(/^[1-9]\d{0,6}[smhd]$/).default('7d')
+    .transform(value => Number(value.slice(0, -1)) *
+      ({ s: 1, m: 60, h: 3600, d: 86400 }[value.slice(-1)] ?? 0))
+    .pipe(z.number().int().min(1).max(30 * 86400)),
   MEDIA_PROVIDER: z.enum(['local', 'supabase', 'r2', 'cloudflare']).default('local'),
   STORAGE_DIR: z.string().default('../../storage'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),

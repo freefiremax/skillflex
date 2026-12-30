@@ -86,7 +86,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
     const feedback = await prisma.feedback.findMany({
       where: { submission: { studentId } },
       include: {
-        mentor: { include: { user: true } },
+        mentor: { include: { user: { select: { name: true } } } },
         // `lesson` is new here: the feedback card links back to the video it was
         // written about, so the three screens form a loop instead of three
         // separate lists.
@@ -127,7 +127,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
     const feedback = await prisma.feedback.findUnique({
       where: { id },
       include: {
-        mentor: { include: { user: true } },
+        mentor: { include: { user: { select: { name: true } } } },
         submission: { include: { assignment: true, media: true } },
       },
     })

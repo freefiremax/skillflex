@@ -10,8 +10,9 @@ import { PRACTICE_WORD_IDS } from '../pronunciation.js'
 /** Shared primitives */
 export const cuid = z.string().min(1)
 export const emailSchema = z.string().trim().max(254).email().toLowerCase()
+const validPassword = (value: string) => !value.includes('\0') && new TextEncoder().encode(value).length <= 72
 export const passwordSchema = z.string().min(8, 'At least 8 characters')
-  .refine((value) => new TextEncoder().encode(value).length <= 72, 'At most 72 bytes')
+  .refine(validPassword, 'At most 72 bytes, without null characters')
 
 // ---------------------------------------------------------------------------
 // Auth
@@ -36,7 +37,7 @@ export type RegisterInput = z.infer<typeof registerSchema>
 
 export const loginSchema = z.object({
   email: emailSchema,
-  password: z.string().min(1).max(1024),
+  password: z.string().min(1).max(72).refine(validPassword),
 }).strict()
 export type LoginInput = z.infer<typeof loginSchema>
 

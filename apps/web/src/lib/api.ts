@@ -85,7 +85,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
   let res: Response
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: payload })
+    res = await fetch(`/api${path}`, { method, headers, body: payload,
+      ...(path === '/auth/logout' ? { keepalive: true, signal: AbortSignal.timeout(8000) } : {}), })
   } catch {
     // fetch only rejects on a transport failure — DNS, offline, CORS preflight.
     // Distinguish it from an HTTP error so the user is not told to check a
@@ -113,7 +114,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!res.ok) {
     const err: ApiError = data?.error ?? describeNonJsonFailure(res, raw)
     // A dead/expired token: drop it so the app falls back to the login screen.
-    if (res.status === 401) {
+    if (res.status === 401 && token === getToken()) {
       setToken(null)
       unauthorizedListener?.()
     }

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { randomBytes } from 'node:crypto'
+import { env } from '../../lib/env.js'
 import { limitAccount, limitEndpoint } from './limits.js'
 import bcrypt from 'bcryptjs'
 import { prisma, readList } from '@skillflex/db'
@@ -9,7 +9,7 @@ import {
   CURRENT_POLICY_VERSION,
   type Language,
 } from '@skillflex/shared'
-import { badRequest, conflict, forbidden, currentUser, notFound, requireAuth, unauthorized } from '../../lib/auth.js'
+import { badRequest, conflict, forbidden, resolveSession, notFound, verifyToken, unauthorized } from '../../lib/auth.js'
 import type { AuthUser } from '../../lib/auth.js'
 import { assignInitialMentor } from '../mentorship/service.js'
 
@@ -20,7 +20,7 @@ export async function authRoutes(app: FastifyInstance) {
   app.post('/register', { onRequest: limitEndpoint('register') }, async (request, reply) => {
     const body = registerSchema.parse(request.body)
 
-    const existing = await prisma.user.findUnique({ where: { email: body.email } })
+    const existing = await prisma.user.findUnique({ where: { email: body.email }, select: { id: true } })
     if (existing) throw conflict('Unable to register this account', 'REGISTRATION_CONFLICT')
 
     // Students must consent to video recording — the core loop cannot run
@@ -43,7 +43,9 @@ export async function authRoutes(app: FastifyInstance) {
     const passwordHash = await bcrypt.hash(body.password, 10)
 
     const user = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('skillflex.request_id', ${request.id}, true)`
       const created = await tx.user.create({
+        select: { id: true },
         data: { name: body.name, email: body.email, passwordHash, role: body.role },
       })
 
@@ -99,91 +101,63 @@ export async function authRoutes(app: FastifyInstance) {
       app.log.warn({ userId: user.id }, 'initial mentor assignment failed')
     })
 
-    const token = await signFor(app, user.id)
+    const token = await signFor(app, request.id, body.email, body.password)
     return reply.code(201).send(token)
   })
 
-  // Spend the same bcrypt cost on unknown addresses without a reusable password.
-  const dummyHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10)
   app.post('/login', { onRequest: limitEndpoint('login') }, async (request, reply) => {
     const body = loginSchema.parse(request.body)
     const release = await limitAccount(reply, body.email)
-    const user = await prisma.user.findUnique({ where: { email: body.email } })
-    const ok = await bcrypt.compare(body.password, user?.passwordHash ?? dummyHash)
-    if (!ok || !user?.isActive) throw unauthorized('Invalid email or password')
-    await release()
-
-    return signFor(app, user.id)
+    return signFor(app, request.id, body.email, body.password, release)
   })
 
-  app.get('/me', { preHandler: requireAuth }, async (request) => {
-    const auth = currentUser(request)
-    const user = await prisma.user.findUnique({
-      where: { id: auth.sub },
-      include: {
-        studentProfile: { include: { cohort: { include: { org: true } } } },
-        mentorProfile: true,
-        memberships: { include: { org: true } },
-      },
-    })
-    if (!user) throw notFound('User no longer exists')
+  app.post('/logout', async (request, reply) => {
+    const { sid, sub } = await verifyToken(request)
+    const [result] = await prisma.$queryRaw<Array<{ removed: boolean }>>`
+      WITH ctx AS MATERIALIZED (SELECT set_config('skillflex.request_id', ${request.id}, true))
+      SELECT sf_auth.logout(${sid}::uuid, ${sub}) AS removed FROM ctx
+    `
+    request.log.info({ removed: result?.removed }, 'auth.logout')
+    return reply.code(204).send()
+  })
 
+  app.get('/me', async (request) => {
+    const { id, name, email, role, org, student, mentor } = await resolveSession(request, true)
     return {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      org: user.memberships[0]?.org
-        ? { id: user.memberships[0].org.id, name: user.memberships[0].org.name }
-        : null,
-      student: user.studentProfile
-        ? {
-            id: user.studentProfile.id,
-            preferredLanguages: readList(user.studentProfile.preferredLanguages) as Language[],
-            cohort: user.studentProfile.cohort?.name ?? null,
-          }
-        : null,
-      mentor: user.mentorProfile
-        ? {
-            id: user.mentorProfile.id,
-            headline: user.mentorProfile.headline,
-            // bio and isAcceptingStudents are returned because the mentor profile
-            // form PATCHes them back. Omitting them meant the form posted an empty
-            // bio and a hardcoded "accepting" flag on every save — wiping the bio
-            // students read, and silently re-opening a mentor who had closed intake.
-            bio: user.mentorProfile.bio,
-            languages: readList(user.mentorProfile.languages) as Language[],
-            skills: readList(user.mentorProfile.skills),
-            maxActiveStudents: user.mentorProfile.maxActiveStudents,
-            isAcceptingStudents: user.mentorProfile.isAcceptingStudents,
-          }
-        : null,
+      id, name, email, role, org,
+      student: student && { ...student, preferredLanguages: readList(student.preferredLanguages) as Language[] },
+      mentor: mentor && {
+        ...mentor, languages: readList(mentor.languages) as Language[], skills: readList(mentor.skills),
+      },
     }
   })
 }
 
-/** Builds the JWT payload, with profile IDs for client compatibility. */
-async function signFor(app: FastifyInstance, userId: string) {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    include: { studentProfile: true, mentorProfile: true },
-  })
+type Issued = { id: string; name: string; email: string; role: AuthUser['role']
+  sid: string; studentId: string | null; mentorId: string | null }
 
-  if (!user.isActive) throw unauthorized()
-  if (user.role === 'mentor' && !user.mentorProfile?.isVerified) {
+async function signFor(app: FastifyInstance, requestId: string, email: string, password: string, release?: () => Promise<unknown>) {
+  const [row] = await prisma.$queryRaw<Array<{ result: Issued | { pending: true } | null }>>`
+    WITH ctx AS MATERIALIZED (SELECT set_config('skillflex.request_id', ${requestId}, true))
+    SELECT sf_auth.login(${email}, ${password}, ${env.JWT_EXPIRES_IN}::integer) AS result FROM ctx
+  `
+  const result = row?.result
+  if (!result) {
+    app.log.warn('auth.login_denied')
+    throw unauthorized('Invalid email or password')
+  }
+  await release?.()
+  if ('pending' in result) {
+    app.log.warn('auth.approval_required')
     throw forbidden('Mentor approval required')
   }
 
-  const payload: AuthUser = {
-    sub: user.id,
-    email: user.email,
-    role: user.role as AuthUser['role'],
-    ...(user.studentProfile ? { studentId: user.studentProfile.id } : {}),
-    ...(user.mentorProfile ? { mentorId: user.mentorProfile.id } : {}),
-  }
-
-  return {
-    token: app.jwt.sign(payload),
-    user: { id: user.id, name: user.name, email: user.email, role: user.role },
-  }
+  const { id, name, role, sid, studentId, mentorId } = result
+  const token = app.jwt.sign({
+    sub: id, email, role, sid,
+    ...(role === 'student' && studentId ? { studentId } : {}),
+    ...(role === 'mentor' && mentorId ? { mentorId } : {}),
+  })
+  app.log.info('auth.session_issued')
+  return { token, user: { id, name, email, role } }
 }
