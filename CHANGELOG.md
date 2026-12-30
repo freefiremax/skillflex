@@ -1,5 +1,9 @@
 # SkillFlex — build record
 
+## Phase 01 Step 11 · Preflight only
+
+Verified cumulative patch against 26a7135 and matched 460b6e4. Added provider analysis, setup guide, variable register and pending hosted checklist. No runtime changes or hosted execution. Prior 53 tests preserved without rerunning. Phase 01 remains PARTIAL. [Step 11](docs/SkillFlex-Phase-01-Step-11-Preflight.md)
+
 ## 2026-12-30 — Phase 01 step 10
 
 Added private audit SQL, eight transactional triggers, sampled denial logging, server correlation, actor context for privileged writes, structured operator decisions and integrity, recovery and privacy tests. See [Step 10](docs/phase-01-security.md#step-10--durable-security-audit). All 53 automated tests, browser smoke, TypeScript and production build passed. Both dependency audits returned zero findings. Local synthetic cleanup verified and cumulative patch replay checked. No hosted verification or production access. Phase 01 remains partial.

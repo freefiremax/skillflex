@@ -612,3 +612,12 @@ The test suites disposed of their cloned databases and reviewer roles. Three rem
 Keep Phase 01 PARTIAL. First obtain a dedicated empty, non-production target through secure STAGING_DATABASE_URL configuration, independently verified target identity, isolation from production routes and jobs, and a backup method with an independent restore destination. Confirm an approved operator and reader roster, authorization evidence, incident handling, log protection, audit retention and integrity requirements. Start with read-only preflight. Verify TLS, extensions, migration compatibility, ACLs, RLS, pool identity, trigger ownership, application-role isolation and parameter redaction. Only after explicit approval rehearse restore, transactional fault cases, concurrent hosted API instances, denial sampling, browser logout, ingress and private media controls on synthetic accounts. Capture evidence before considering integration. Never use the live database named skillflex-staging or the unrelated public schema in kachra.
 
 The Step 9 findings on repeated submission replacement and blocked follow-up human feedback are unchanged. Preserve both for Phase 02. No Step 11 or Phase 02 work has started.
+
+## Step 11 — Isolated hosted staging preflight
+
+Planning only. The Step 10 recovery tree matched 460b6e4 against 26a7135. All 53 prior passes are local historical evidence. Proposed protected Vercel previews, dedicated Supabase session pool, private R2, independent backup and restore, and controlled HTTP jobs require approval. No hosted business ACL is approved. Preserve operator-only mentor decisions and both Phase 02 diagnostics. Phase 01 remains PARTIAL. Obtain owner decisions before setup or execution.
+
+- [SkillFlex-Hosted-Security-Checklist](SkillFlex-Hosted-Security-Checklist.md)
+- [SkillFlex-Phase-01-Step-11-Preflight](SkillFlex-Phase-01-Step-11-Preflight.md)
+- [SkillFlex-Staging-Environment-Variables](SkillFlex-Staging-Environment-Variables.md)
+- [SkillFlex-Staging-Setup-Guide](SkillFlex-Staging-Setup-Guide.md)
