@@ -13,6 +13,7 @@ import {
   LIVE_CLASS_JOIN_GRACE_MINUTES,
 } from '@skillflex/shared'
 import { badRequest, conflict, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
+import { expired } from '../../lib/media.js'
 import { env } from '../../lib/env.js'
 import { finalizeActivitySessionById } from '../activity/service.js'
 
@@ -111,13 +112,14 @@ export async function liveRoutes(app: FastifyInstance) {
    */
   app.get('/next', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
+    const orgIds = await orgIdsForUser(currentUser(request).sub)
     const floor = new Date(Date.now() - (MAX_CLASS_MINUTES + LIVE_CLASS_JOIN_GRACE_MINUTES) * 60_000)
 
     try {
       const registrations = await prisma.liveClassRegistration.findMany({
         where: {
           studentId,
-          liveClass: { status: { in: ['scheduled', 'live'] }, scheduledAt: { gte: floor } },
+          liveClass: { ...visibilityFilter(orgIds), status: { in: ['scheduled', 'live'] }, scheduledAt: { gte: floor } },
         },
         include: { liveClass: { include: studentInclude } },
         orderBy: { liveClass: { scheduledAt: 'asc' } },
@@ -137,10 +139,11 @@ export async function liveRoutes(app: FastifyInstance) {
   /** Everything the student registered for, upcoming and past. */
   app.get('/my-classes', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
+    const orgIds = await orgIdsForUser(currentUser(request).sub)
 
     try {
       const registrations = await prisma.liveClassRegistration.findMany({
-        where: { studentId },
+        where: { studentId, liveClass: visibilityFilter(orgIds) },
         include: { liveClass: { include: studentInclude } },
         orderBy: { liveClass: { scheduledAt: 'desc' } },
       })
@@ -397,8 +400,7 @@ export async function liveRoutes(app: FastifyInstance) {
     const body = createRecordedLectureSchema.parse(request.body)
 
     const media = await prisma.mediaAsset.findUnique({ where: { id: body.mediaId } })
-    if (!media || media.deletedAt) throw notFound('Recording media not found')
-    if (media.ownerUserId !== user.sub) throw forbidden('That is not your upload')
+    if (!media || expired(media) || media.ownerUserId !== user.sub) throw notFound('Recording not found')
     if (media.kind !== 'lecture_recording') {
       throw badRequest('That media asset is not a lecture recording', 'WRONG_MEDIA_KIND')
     }
@@ -561,8 +563,7 @@ export async function liveRoutes(app: FastifyInstance) {
     const cls = await ownedClass(id, mentorId)
 
     const media = await prisma.mediaAsset.findUnique({ where: { id: body.mediaId } })
-    if (!media || media.deletedAt) throw notFound('Recording not found')
-    if (media.ownerUserId !== user.sub) throw forbidden('That is not your upload')
+    if (!media || expired(media) || media.ownerUserId !== user.sub) throw notFound('Recording not found')
     if (media.kind !== 'lecture_recording') {
       throw badRequest('That media asset is not a lecture recording', 'WRONG_MEDIA_KIND')
     }

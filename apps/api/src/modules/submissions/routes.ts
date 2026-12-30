@@ -3,24 +3,8 @@ import { prisma, readObjectList } from '@skillflex/db'
 import { createSubmissionSchema, type RubricCriterion } from '@skillflex/shared'
 import { badRequest, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
 import { currentMentorFor } from '../mentorship/service.js'
-import { playableUrl } from '../../lib/media.js'
-
-/**
- * A submission's playable link, or null when there is no media row. Prisma's
- * `media: true` gives the whole MediaAsset, so no projection is needed.
- */
-function submissionPlaybackUrl(
-  media: {
-    provider: string
-    status: string
-    playbackUrl: string | null
-    externalId: string | null
-    deletedAt: Date | null
-    retentionUntil: Date | null
-  } | null,
-): Promise<string | null> {
-  return media ? playableUrl(media) : Promise.resolve(null)
-}
+import { expired } from '../../lib/media.js'
+import { submissionPlayback } from '../media/access.js'
 
 /**
  * Submissions: the student records a video against an assignment and submits it.
@@ -41,8 +25,9 @@ export async function submissionRoutes(app: FastifyInstance) {
     if (!assignment) throw notFound('Assignment not found')
 
     const media = await prisma.mediaAsset.findUnique({ where: { id: body.mediaId } })
-    if (!media || media.deletedAt) throw notFound('Media not found')
-    if (media.ownerUserId !== currentUser(request).sub) throw forbidden('Not your recording')
+    if (!media || expired(media) || media.kind !== 'submission_video' || media.ownerUserId !== currentUser(request).sub) {
+      throw notFound('Media not found')
+    }
     if (media.status !== 'ready') {
       throw badRequest('Your video is still processing — try again in a moment', 'MEDIA_NOT_READY')
     }
@@ -95,7 +80,7 @@ export async function submissionRoutes(app: FastifyInstance) {
           submittedAt: s.submittedAt,
           assignment: { id: s.assignment.id, title: s.assignment.title },
           lesson: s.assignment.lesson.title,
-          playbackUrl: await submissionPlaybackUrl(s.media),
+          playbackUrl: await submissionPlayback(currentUser(request), s.media),
           hasFeedback: Boolean(s.feedback),
         })),
       ),
@@ -137,7 +122,7 @@ export async function submissionRoutes(app: FastifyInstance) {
           submittedAt: s.submittedAt,
           student: s.student.user.name,
           assignment: s.assignment.title,
-          playbackUrl: await submissionPlaybackUrl(s.media),
+          playbackUrl: await submissionPlayback(currentUser(request), s.media),
         })),
       ),
     }
@@ -187,7 +172,7 @@ export async function submissionRoutes(app: FastifyInstance) {
         rubric: readObjectList<RubricCriterion>(submission.assignment.rubric),
       },
       lesson: submission.assignment.lesson.title,
-      playbackUrl: await submissionPlaybackUrl(submission.media),
+      playbackUrl: await submissionPlayback(currentUser(request), submission.media),
       feedback: submission.feedback
         ? {
             id: submission.feedback.id,

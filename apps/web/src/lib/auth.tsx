@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import type { Language, Role } from '@skillflex/shared'
 import { api, ApiRequestError, getToken, onUnauthorized, setToken } from './api'
 
@@ -34,7 +35,7 @@ interface AuthState {
   language: Language
   setLanguage: (l: Language) => void
   signIn: (email: string, password: string) => Promise<void>
-  signUp: (input: Record<string, unknown>) => Promise<void>
+  signUp: (input: Record<string, unknown>) => Promise<'pending' | void>
   signOut: () => void
   refresh: () => Promise<void>
 }
@@ -43,6 +44,7 @@ const AuthContext = createContext<AuthState | null>(null)
 const LANG_KEY = 'skillflex.language'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queries = useQueryClient()
   const [me, setMe] = useState<Me | null>(null)
   const [loading, setLoading] = useState(true)
   const [authError, setAuthError] = useState<unknown>(null)
@@ -93,11 +95,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // api.ts clears the token on a 401, but only this provider can clear `me`.
     onUnauthorized(() => {
+      queries.clear()
       setMe(null)
       setAuthError(null)
     })
     return () => onUnauthorized(undefined)
-  }, [])
+  }, [queries])
 
   function setLanguage(l: Language) {
     try {
@@ -118,17 +121,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLanguage,
       async signIn(email, password) {
         const res = await api.post<{ token: string }>('/auth/login', { email, password })
+        queries.clear()
         setToken(res.token)
         setLoading(true)
         await load()
       },
       async signUp(input) {
-        const res = await api.post<{ token: string }>('/auth/register', input)
+        const res = await api.post<{ token: string } | { pending: true }>('/auth/register', input)
+        if ('pending' in res) return 'pending'
+        queries.clear()
         setToken(res.token)
         setLoading(true)
         await load()
       },
       signOut() {
+        queries.clear()
         setToken(null)
         localStorage.removeItem(LANG_KEY)
         for (const key of Object.keys(localStorage)) {
@@ -141,7 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       refresh: load,
     }),
-    [me, loading, authError, language],
+    [me, loading, authError, language, queries],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

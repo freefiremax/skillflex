@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import {
-  ROLES,
   SUPPORTED_LANGUAGES,
   SKILLS,
   SWITCH_REASON_CODES,
@@ -10,32 +9,35 @@ import { PRACTICE_WORD_IDS } from '../pronunciation.js'
 
 /** Shared primitives */
 export const cuid = z.string().min(1)
-export const emailSchema = z.string().email().toLowerCase().trim()
+export const emailSchema = z.string().trim().max(254).email().toLowerCase()
 export const passwordSchema = z.string().min(8, 'At least 8 characters')
+  .refine((value) => new TextEncoder().encode(value).length <= 72, 'At most 72 bytes')
 
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
 
 export const registerSchema = z.object({
-  name: z.string().min(2).max(120),
+  name: z.string().trim().min(2).max(120),
   email: emailSchema,
   password: passwordSchema,
-  role: z.enum(ROLES).default('student'),
+  role: z.enum(['student', 'mentor']).default('student'),
   /** Colleges are joined by slug at signup; mentors pass nothing. */
-  orgSlug: z.string().min(2).optional(),
+  orgSlug: z.string().trim().min(2).max(120).regex(/^[a-z0-9-]+$/).optional(),
   preferredLanguages: z.array(z.enum(SUPPORTED_LANGUAGES)).min(1).default(['en', 'hi']),
   /** DPDP: video consent must be explicit and captured at signup. */
   consentVideoRecording: z.boolean().default(false),
-  guardianName: z.string().min(2).optional(),
+  guardianName: z.string().trim().min(2).max(120).optional(),
   guardianEmail: emailSchema.optional(),
+}).strict().refine((body) => body.role === 'student' ? !!body.orgSlug : !body.orgSlug, {
+  path: ['orgSlug'], message: 'A college code is required only for students',
 })
 export type RegisterInput = z.infer<typeof registerSchema>
 
 export const loginSchema = z.object({
   email: emailSchema,
-  password: z.string().min(1),
-})
+  password: z.string().min(1).max(1024),
+}).strict()
 export type LoginInput = z.infer<typeof loginSchema>
 
 // ---------------------------------------------------------------------------
@@ -101,7 +103,7 @@ export const mentorSearchSchema = z.object({
 
 export const switchMentorSchema = z.object({
   toMentorId: cuid,
-  reasonCode: z.enum(SWITCH_REASON_CODES),
+  reasonCode: z.enum(SWITCH_REASON_CODES).refine((reason) => reason !== 'initial_assignment'),
   note: z.string().max(1000).optional(),
 })
 export type SwitchMentorInput = z.infer<typeof switchMentorSchema>
@@ -113,7 +115,7 @@ export const updateMentorProfileSchema = z.object({
   skills: z.array(z.enum(SKILLS)).optional(),
   maxActiveStudents: z.number().int().min(1).max(200).optional(),
   isAcceptingStudents: z.boolean().optional(),
-})
+}).strict()
 
 // ---------------------------------------------------------------------------
 // Org / admin

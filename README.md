@@ -507,18 +507,22 @@ npm install
 Create your environment file using:
 
 ```bash
-cp .env.example .env
+npm run env
 ```
 
-Configure the required database, authentication, media, and application variables.
+Set DATABASE_URL to a disposable development database. The setup script creates a random local JWT secret on first use. Replace any old public example secret. See the [Phase 01 security review](docs/phase-01-security.md) for required SQL, test setup and release checks.
 
 ## Database
 
 ```bash
 npm run db:generate
 npm run db:push
-npm run db:seed
+for file in add-mentor-verification add-auth-limits postgres-hardening add-learning-activity; do
+  npx prisma db execute --schema packages/db/prisma/schema.prisma --file "packages/db/prisma/$file.sql" || exit 1
+done
 ```
+
+The optional demo seed clears existing data and creates demo users. Only run it on a disposable development database. Public mentor applications need individual approval before login.
 
 ## Start development
 

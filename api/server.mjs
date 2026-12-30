@@ -44,27 +44,12 @@ function load() {
   return handlerPromise
 }
 
-/**
- * Errors can carry a DATABASE_URL — Prisma quotes it back on a connection
- * failure. Strip inline credentials before anything reaches a response body.
- */
-function redact(text) {
-  return text
-    .replace(/(\/\/[^:/@\s]+):[^@\s]+@/g, '$1:***@')
-    .replace(/(sb_secret_|eyJ)[A-Za-z0-9._-]{8,}/g, '$1***')
-}
-
 export default async function handler(req, res) {
   try {
     const inner = await load()
     return await inner(req, res)
-  } catch (err) {
-    // Always log the unredacted original; only the response gets scrubbed.
-    console.error('[boot] API failed to load', err)
-
-    const name = err && err.name ? err.name : 'Error'
-    const message = err && err.message ? String(err.message) : String(err)
-
+  } catch {
+    console.error('[boot] API failed to load')
     if (!res.headersSent) {
       res.statusCode = 500
       res.setHeader('content-type', 'application/json')
@@ -72,7 +57,7 @@ export default async function handler(req, res) {
         JSON.stringify({
           error: {
             code: 'BOOT_FAILED',
-            message: redact(`${name}: ${message}`).slice(0, 600),
+            message: 'API unavailable',
           },
         }),
       )

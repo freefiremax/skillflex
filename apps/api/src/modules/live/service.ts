@@ -1,4 +1,4 @@
-import { prisma } from '@skillflex/db'
+import { type MediaAsset, prisma } from '@skillflex/db'
 import {
   RECORDING_COMPLETE_FRACTION,
   effectiveLiveClassStatus,
@@ -99,15 +99,8 @@ export function joinability(cls: ClassRow): {
  * Same rule as curriculum's pickAsset() and submissions: ask playableUrl(),
  * never trust the stored column. For providers that sign it is null by design.
  */
-async function recordingUrl(media: {
-  provider: string
-  status: string
-  playbackUrl: string | null
-  externalId: string | null
-  deletedAt: Date | null
-  retentionUntil: Date | null
-} | null): Promise<string | null> {
-  if (!media || media.deletedAt || media.status !== 'ready') return null
+async function recordingUrl(media: MediaAsset | null): Promise<string | null> {
+  if (!media || media.kind !== 'lecture_recording' || media.deletedAt || media.status !== 'ready') return null
   try {
     return await playableUrl(media)
   } catch {
@@ -119,15 +112,7 @@ async function recordingUrl(media: {
 export async function serializeClass(
   cls: ClassRow & {
     mentor: MentorRow
-    recordingMedia?: {
-      provider: string
-      status: string
-      playbackUrl: string | null
-      externalId: string | null
-      deletedAt: Date | null
-      retentionUntil: Date | null
-      durationSeconds: number | null
-    } | null
+    recordingMedia?: MediaAsset | null
     _count?: { registrations: number }
   },
   registration?: RegistrationRow | null,
@@ -192,15 +177,7 @@ export async function serializeClass(
 /** Mentor-facing shape: the roster, room link, and recording playback details. */
 export async function serializeForMentor(
   cls: ClassRow & {
-    recordingMedia?: {
-      provider: string
-      status: string
-      playbackUrl: string | null
-      externalId: string | null
-      deletedAt: Date | null
-      retentionUntil?: Date | null
-      durationSeconds: number | null
-    } | null
+    recordingMedia?: MediaAsset | null
     _count?: { registrations: number }
   },
 ) {
@@ -209,7 +186,7 @@ export async function serializeForMentor(
   const hasRecording = Boolean(
     cls.recordingPublishedAt && media && !media.deletedAt && media.status === 'ready',
   )
-  const recordingPlaybackUrl = hasRecording ? await recordingUrl(media as any) : null
+  const recordingPlaybackUrl = hasRecording ? await recordingUrl(media) : null
 
   return {
     id: cls.id,

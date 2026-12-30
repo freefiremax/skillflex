@@ -14,6 +14,9 @@ const prisma = new PrismaClient()
 const PASSWORD = 'password123'
 
 async function main() {
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL || process.env.CLOUDFLARE) {
+    throw new Error('Demo seed is disabled in production')
+  }
   console.log('Seeding SkillFlex demo data...')
   const passwordHash = await bcrypt.hash(PASSWORD, 10)
 
@@ -102,6 +105,7 @@ async function main() {
     const profile = await prisma.mentorProfile.create({
       data: {
         userId: user.id,
+        isVerified: true,
         headline: m.headline,
         bio: m.bio,
         languages: m.languages,

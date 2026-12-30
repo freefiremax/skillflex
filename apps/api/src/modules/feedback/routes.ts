@@ -11,7 +11,7 @@ import {
   notFound,
   requireRole,
 } from '../../lib/auth.js'
-import { playableUrl } from '../../lib/media.js'
+import { submissionPlayback } from '../media/access.js'
 import { currentMentorFor } from '../mentorship/service.js'
 
 /**
@@ -109,7 +109,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
           },
           submissionId: f.submissionId,
           playbackUrl: f.submission.media
-            ? await playableUrl(f.submission.media)
+            ? await submissionPlayback(currentUser(request), f.submission.media)
             : null,
           rubric: readObjectList<RubricCriterion>(f.submission.assignment.rubric),
           rubricScores: readRecord(f.rubricScores),
@@ -144,7 +144,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
       mentor: feedback.mentor.user.name,
       assignment: feedback.submission.assignment.title,
       playbackUrl: feedback.submission.media
-        ? await playableUrl(feedback.submission.media)
+        ? await submissionPlayback(currentUser(request), feedback.submission.media)
         : null,
       rubric: readObjectList<RubricCriterion>(feedback.submission.assignment.rubric),
       rubricScores: readRecord(feedback.rubricScores),

@@ -44,7 +44,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 function createClient() {
   const isCloudflare = Boolean(process.env.CLOUDFLARE || process.env.WORKER || process.env.CF_PAGES)
   const options: Record<string, unknown> = {
-    log: process.env.NODE_ENV === 'production' ? ['error'] : ['warn', 'error'],
+    log: process.env.NODE_ENV === 'production' || isCloudflare || process.env.VERCEL ? [] : ['warn', 'error'],
   }
 
   if (isCloudflare && process.env.DATABASE_URL) {

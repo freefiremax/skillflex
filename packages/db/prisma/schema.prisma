@@ -159,6 +159,7 @@ model MentorProfile {
   // Capacity cap: without this every student stampedes onto the top mentor
   maxActiveStudents   Int      @default(25)
   ratePerSession      Int? // paise
+  isVerified          Boolean  @default(false)
   isAcceptingStudents Boolean  @default(true)
   createdAt           DateTime @default(now())
 
@@ -772,3 +773,13 @@ model AttendanceDecisionAudit {
   @@map("attendance_decision_audits")
 }
 
+
+// Shared fixed windows. Keys are scoped HMACs, never raw email or IP.
+model AuthLimit {
+  key       String   @id
+  attempts  Int
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("auth_limits")
+}
