@@ -444,10 +444,11 @@ export default function MentorLivePage() {
     expanded: expanded === c.id,
     onToggle: () => setExpanded((prev) => (prev === c.id ? null : c.id)),
     onAction: (verb: 'start' | 'end' | 'cancel' | 'unpublish') => {
-      action.mutate({ id: c.id, verb })
-      if (verb === 'start' && !c.joinUrl) {
-        setActiveRoomClass(c)
-      }
+      action.mutate({ id: c.id, verb }, {
+        onSuccess: () => {
+          if (verb === 'start' && !c.joinUrl) setActiveRoomClass(c)
+        },
+      })
     },
     onOpenAttachModal: () => {
       setAttachModalClass(c)

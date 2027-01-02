@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Peer, { type DataConnection, type MediaConnection } from 'peerjs'
+import { api } from '../lib/api'
 import { Alert, Pill } from './ui'
 
 interface RemotePeerView {
@@ -8,7 +9,7 @@ interface RemotePeerView {
   stream: MediaStream
 }
 
-function createSilentAudioTrack(): MediaStreamTrack | null {
+function createSilentAudioTrack(): { track: MediaStreamTrack; context: AudioContext } | null {
   try {
     const ctx = new AudioContext()
     const osc = ctx.createOscillator()
@@ -16,8 +17,12 @@ function createSilentAudioTrack(): MediaStreamTrack | null {
     osc.connect(dst)
     osc.start()
     const track = dst.stream.getAudioTracks()[0]
-    if (track) track.enabled = false
-    return track ?? null
+    if (!track) {
+      void ctx.close()
+      return null
+    }
+    track.enabled = false
+    return { track, context: ctx }
   } catch {
     return null
   }
@@ -124,6 +129,8 @@ export function LiveMediaStage(props: {
   const localVideoRef = useRef<HTMLVideoElement | null>(null)
   const localStreamRef = useRef<MediaStream | null>(null)
   const screenStreamRef = useRef<MediaStream | null>(null)
+  const silentAudio = useRef<ReturnType<typeof createSilentAudioTrack>>(null)
+  const blankVideo = useRef<MediaStreamTrack | null>(null)
   const peerRef = useRef<Peer | null>(null)
   const callsRef = useRef<Map<string, MediaConnection>>(new Map())
   const connsRef = useRef<Map<string, DataConnection>>(new Map())
@@ -145,16 +152,16 @@ export function LiveMediaStage(props: {
     if (videoTrack) {
       stream.addTrack(videoTrack)
     } else {
-      const blank = createBlankVideoTrack()
-      if (blank) stream.addTrack(blank)
+      blankVideo.current ??= createBlankVideoTrack()
+      if (blankVideo.current) stream.addTrack(blankVideo.current)
     }
 
     const audioTrack = localStreamRef.current?.getAudioTracks().find((t) => t.enabled)
     if (audioTrack) {
       stream.addTrack(audioTrack)
     } else {
-      const silent = createSilentAudioTrack()
-      if (silent) stream.addTrack(silent)
+      silentAudio.current ??= createSilentAudioTrack()
+      if (silentAudio.current) stream.addTrack(silentAudio.current.track)
     }
     return stream
   }, [])
@@ -165,12 +172,15 @@ export function LiveMediaStage(props: {
       const pc = call.peerConnection
       if (pc) {
         pc.addEventListener('iceconnectionstatechange', () => {
-          if (pc.iceConnectionState === 'failed') {
+          if (pc.iceConnectionState === 'failed' && callsRef.current.get(call.peer) === call) {
+            connsRef.current.get(call.peer)?.close()
+            call.close()
             setConnStatus('ice_failed')
           }
         })
       }
       call.on('stream', (remoteStream) => {
+        if (callsRef.current.get(call.peer) !== call) return
         setRemotePeers((prev) => {
           const label =
             namesRef.current.get(call.peer) ?? (role === 'student' ? hostName : 'Student')
@@ -180,7 +190,9 @@ export function LiveMediaStage(props: {
         setConnStatus('connected')
       })
       call.on('close', () => {
+        if (callsRef.current.get(call.peer) !== call) return
         callsRef.current.delete(call.peer)
+        connsRef.current.get(call.peer)?.close()
         setRemotePeers((prev) => prev.filter((p) => p.peerId !== call.peer))
       })
     },
@@ -191,9 +203,7 @@ export function LiveMediaStage(props: {
     const outgoing = getOutgoingStream()
     const videoTrack = outgoing.getVideoTracks()[0] ?? null
     const audioTrack = outgoing.getAudioTracks()[0] ?? null
-    const peer = peerRef.current
-
-    for (const [remotePeerId, call] of callsRef.current.entries()) {
+    for (const call of callsRef.current.values()) {
       const pc = call.peerConnection
       if (!pc) continue
       const senders = pc.getSenders()
@@ -206,21 +216,9 @@ export function LiveMediaStage(props: {
 
       if (videoSender && videoTrack) {
         void videoSender.replaceTrack(videoTrack).catch(() => {})
-      } else if (videoTrack && !videoSender && peer && role === 'mentor') {
-        const newCall = peer.call(remotePeerId, outgoing, { metadata: { name: hostName } })
-        if (newCall) attachCallHandlers(newCall)
       }
     }
-
-    if (peer && role === 'mentor' && videoTrack) {
-      for (const remotePeerId of connsRef.current.keys()) {
-        if (!callsRef.current.has(remotePeerId)) {
-          const newCall = peer.call(remotePeerId, outgoing, { metadata: { name: hostName } })
-          if (newCall) attachCallHandlers(newCall)
-        }
-      }
-    }
-  }, [attachCallHandlers, getOutgoingStream, hostName, role])
+  }, [getOutgoingStream])
 
   const attachLocalPreview = useCallback(() => {
     if (!localVideoRef.current) return
@@ -238,10 +236,29 @@ export function LiveMediaStage(props: {
 
   useEffect(() => {
     let active = true
+    const endpoint = '/live/classes/' + classId + '/peer'
+    const checkAccess = () => api.post(endpoint)
+    let accessTimer: number
+    const monitor = async () => {
+      try {
+        await checkAccess()
+        if (active) accessTimer = window.setTimeout(monitor, 20_000)
+      } catch {
+        if (active) {
+          shutdown()
+          setMediaError('Live access ended or could not be confirmed. Reopen the room to retry.')
+          setRemotePeers([])
+          setCamOn(false)
+          setMicOn(false)
+          setScreenOn(false)
+          setConnStatus('waiting')
+        }
+      }
+    }
 
     const createPeerInstance = () => {
       if (!active) return
-      const peer = new Peer(role === 'mentor' ? hostPeerId : (undefined as unknown as string), {
+      const peer = new Peer(role === 'mentor' ? hostPeerId : crypto.randomUUID(), {
         config: {
           iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
@@ -252,21 +269,76 @@ export function LiveMediaStage(props: {
       })
       peerRef.current = peer
 
-      const connectStudentToHost = () => {
-        if (!active || role !== 'student' || peer.destroyed) return
-        if (callsRef.current.has(hostPeerId)) return
-
-        setConnStatus('waiting')
-        const conn = peer.connect(hostPeerId, { metadata: { name: userName } })
-        connsRef.current.set(hostPeerId, conn)
+      // Exchange fresh role proofs over the data channel. Never send a login
+      // token to a peer. A host calls only after validating the student's proof.
+      const authorized = new Set<string>()
+      const handshake = (conn: DataConnection) => {
+        const id = conn.peer
+        if (!active || connsRef.current.has(id)) return conn.close()
+        connsRef.current.set(id, conn)
+        const studentPeer = role === 'student' ? peer.id : id
+        const nonce = crypto.randomUUID()
+        const current = () => active && connsRef.current.get(id) === conn
+        const timeout = window.setTimeout(() => {
+          if (current() && !callsRef.current.get(id)?.open) disconnect()
+        }, 12_000)
+        function disconnect() {
+          window.clearTimeout(timeout)
+          if (!current()) return
+          connsRef.current.delete(id)
+          authorized.delete(id)
+          namesRef.current.delete(id)
+          // PeerJS skips the close event when negotiation never opened.
+          callsRef.current.get(id)?.close()
+          callsRef.current.delete(id)
+          conn.close()
+          if (role === 'student') setConnStatus('waiting')
+        }
+        conn.on('close', disconnect)
+        conn.on('error', disconnect)
         conn.on('open', () => {
-          conn.send({ type: 'hello', name: userName })
+          if (current()) conn.send({ nonce })
         })
-
-        const call = peer.call(hostPeerId, getOutgoingStream(), {
-          metadata: { name: userName },
+        let signed = false
+        let checking = false
+        let checked = false
+        let sent = false
+        let ready = false
+        const finish = () => {
+          if (!current() || !checked || !sent || authorized.has(id)) return
+          if (role === 'mentor' && !ready) return
+          authorized.add(id)
+          if (role === 'mentor') attachCallHandlers(peer.call(id, getOutgoingStream()))
+          if (role === 'student') conn.send({ ready: true, name: userName })
+        }
+        conn.on('data', async (raw: unknown) => {
+          if (!current() || !raw || typeof raw !== 'object') return
+          try {
+            if ('nonce' in raw && !signed && typeof raw.nonce === 'string') {
+              signed = true
+              const response = await api.post<{ proof: string }>(endpoint, { studentPeer, nonce: raw.nonce })
+              if (!current()) return
+              conn.send({ proof: response.proof })
+              sent = true
+              finish()
+            } else if ('proof' in raw && typeof raw.proof === 'string' && !checking) {
+              checking = true
+              await api.post(endpoint, { studentPeer, nonce, proof: raw.proof })
+              checked = true
+              finish()
+            } else if ('ready' in raw && role === 'mentor' && !callsRef.current.has(id)) {
+              if ('name' in raw && typeof raw.name === 'string') namesRef.current.set(id, raw.name.slice(0, 100))
+              ready = true
+              finish()
+            }
+          } catch { disconnect() }
         })
-        if (call) attachCallHandlers(call)
+      }
+      const connectStudentToHost = () => {
+        if (!active || role !== 'student' || peer.destroyed || peer.disconnected) return
+        if (connsRef.current.has(hostPeerId)) return
+        setConnStatus('waiting')
+        handshake(peer.connect(hostPeerId, { reliable: true }))
       }
 
       peer.on('open', () => {
@@ -292,25 +364,12 @@ export function LiveMediaStage(props: {
       })
 
       peer.on('connection', (conn) => {
-        connsRef.current.set(conn.peer, conn)
-        conn.on('data', (data: unknown) => {
-          if (
-            typeof data === 'object' &&
-            data !== null &&
-            'name' in data &&
-            typeof (data as { name: unknown }).name === 'string'
-          ) {
-            namesRef.current.set(conn.peer, (data as { name: string }).name)
-          }
-        })
+        if (role === 'mentor') handshake(conn)
+        else conn.close()
       })
-
       peer.on('call', (call) => {
-        const metaName =
-          typeof call.metadata === 'object' && call.metadata && 'name' in call.metadata
-            ? String((call.metadata as { name: unknown }).name)
-            : undefined
-        if (metaName) namesRef.current.set(call.peer, metaName)
+        if (!active || role !== 'student' || call.peer !== hostPeerId ||
+            !authorized.has(call.peer) || callsRef.current.has(call.peer)) return call.close()
         call.answer(getOutgoingStream())
         attachCallHandlers(call)
       })
@@ -326,14 +385,20 @@ export function LiveMediaStage(props: {
           }, 2500)
           return
         }
-        if (role === 'student') {
-          callsRef.current.delete(hostPeerId)
+        if (role === 'student' && errType === 'peer-unavailable') {
+          const pending = connsRef.current.get(hostPeerId)
+          if (pending && !pending.open) {
+            connsRef.current.delete(hostPeerId)
+            pending.close()
+          }
           setConnStatus('waiting')
         }
       })
     }
 
     async function initMediaAndPeer() {
+      await monitor()
+      if (!active) return
       if (role === 'mentor') {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
@@ -356,8 +421,15 @@ export function LiveMediaStage(props: {
 
     void initMediaAndPeer()
 
-    return () => {
+    function shutdown() {
       active = false
+      window.clearTimeout(accessTimer)
+      blankVideo.current?.stop()
+      blankVideo.current = null
+      silentAudio.current?.track.stop()
+      void silentAudio.current?.context.close()
+      silentAudio.current = null
+      namesRef.current.clear()
       if (retryTimerRef.current) {
         window.clearInterval(retryTimerRef.current)
         retryTimerRef.current = null
@@ -373,9 +445,12 @@ export function LiveMediaStage(props: {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
       screenStreamRef.current = null
     }
+    return shutdown
   }, [attachCallHandlers, classId, hostName, hostPeerId, role, userName, getOutgoingStream, syncTracksToPeers])
 
   const toggleMic = async () => {
+    const peer = peerRef.current
+    if (!peer) return
     setMediaError(null)
     const existing = localStreamRef.current?.getAudioTracks() ?? []
     if (micOn && existing.length > 0) {
@@ -396,6 +471,7 @@ export function LiveMediaStage(props: {
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (peerRef.current !== peer) return stream.getTracks().forEach(t => t.stop())
       if (!localStreamRef.current) localStreamRef.current = new MediaStream()
       stream.getAudioTracks().forEach((t) => localStreamRef.current!.addTrack(t))
       setMicOn(true)
@@ -406,6 +482,8 @@ export function LiveMediaStage(props: {
   }
 
   const toggleCam = async () => {
+    const peer = peerRef.current
+    if (!peer) return
     setMediaError(null)
     const existing = localStreamRef.current?.getVideoTracks() ?? []
     if (camOn && existing.length > 0) {
@@ -426,6 +504,7 @@ export function LiveMediaStage(props: {
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+      if (peerRef.current !== peer) return stream.getTracks().forEach(t => t.stop())
       if (!localStreamRef.current) localStreamRef.current = new MediaStream()
       stream.getVideoTracks().forEach((t) => localStreamRef.current!.addTrack(t))
       setCamOn(true)
@@ -436,6 +515,8 @@ export function LiveMediaStage(props: {
   }
 
   const toggleScreen = async () => {
+    const peer = peerRef.current
+    if (!peer) return
     setMediaError(null)
     if (screenOn) {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
@@ -446,6 +527,7 @@ export function LiveMediaStage(props: {
     }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+      if (peerRef.current !== peer) return stream.getTracks().forEach(t => t.stop())
       const track = stream.getVideoTracks()[0]
       if (track) {
         track.onended = () => {

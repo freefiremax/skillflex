@@ -220,7 +220,7 @@ export async function mediaRoutes(app: FastifyInstance) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(range)
       const start = match?.[1] ? Number(match[1]) : Math.max(0, info.size - Number(match?.[2]))
       const end = match?.[1] && match[2] ? Math.min(Number(match[2]), info.size - 1) : info.size - 1
-      if (!match || start > end) {
+      if (!match || (!match[1] && !match[2]) || start > end) {
         return reply.code(416).header('Content-Range', `bytes */${info.size}`).send()
       }
       return reply.code(206).header('Content-Range', `bytes ${start}-${end}/${info.size}`)

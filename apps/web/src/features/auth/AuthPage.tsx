@@ -20,7 +20,7 @@ export default function AuthPage() {
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [role, setRole] = useState<'student' | 'mentor'>('student')
-  const [orgSlug, setOrgSlug] = useState('avcoe')
+  const [orgSlug, setOrgSlug] = useState('')
   const [languages, setLanguages] = useState<Language[]>(['en', 'hi'])
   const [consent, setConsent] = useState(false)
   const [guardianName, setGuardianName] = useState('')
@@ -71,7 +71,7 @@ export default function AuthPage() {
           Skill<span>Flex</span>
         </div>
         <p className="small" style={{ marginTop: '0.4rem' }}>
-          Real mentors. Your language. Switch anytime.
+          Real mentors. Your language. Free switches seven days apart.
         </p>
       </div>
 
@@ -112,7 +112,7 @@ export default function AuthPage() {
               <div className="field">
                 <label htmlFor="org">College code</label>
                 <input id="org" value={orgSlug} onChange={(e) => setOrgSlug(e.target.value)} required />
-                <div className="hint">Your college gives you this. Demo code: avcoe</div>
+                <div className="hint">Enter the code supplied by your college.</div>
               </div>
             )}
 
@@ -232,24 +232,7 @@ export default function AuthPage() {
         </button>
       </form>
 
-      {import.meta.env.DEV && mode === 'signin' && (
-        <div className="card card-tight" style={{ marginTop: '1rem' }}>
-          <div className="tiny faint" style={{ marginBottom: '0.4rem' }}>
-            Demo logins — password <span className="mono strong">password123</span>
-          </div>
-          <div className="stack-sm tiny dim">
-            <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setEmail('rahul@student.avcoe.in'); setPassword('password123') }}>
-              Student (has feedback + plan)
-            </button>
-            <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setEmail('anjali@skillflex.in'); setPassword('password123') }}>
-              Mentor
-            </button>
-            <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setEmail('tpo@avcoe.in'); setPassword('password123') }}>
-              College admin
-            </button>
-          </div>
-        </div>
-      )}
+
     </div>
   )
 }

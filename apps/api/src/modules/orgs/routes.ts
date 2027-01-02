@@ -1,3 +1,6 @@
+import { enrolledStudent } from './enrollment.js'
+import { verifiedMentor } from '../mentorship/service.js'
+import { bestEvaluations } from '../submissions/scoring.js'
 import { administrativeWrite } from '../../lib/audit.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { prisma, readList, readObjectList, readRecord } from '@skillflex/db'
@@ -6,6 +9,7 @@ import {
   createCohortSchema,
   orgAttendanceReportQuerySchema,
   SKILL_LABELS,
+  STANDARD_SEAT_PRICE,
   type Language,
 } from '@skillflex/shared'
 import {
@@ -15,6 +19,12 @@ import {
   notFound,
   requireRole,
 } from '../../lib/auth.js'
+
+function duplicate(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+}
+
+const submittedOriginal = { attempt: 1, status: { in: ['submitted', 'in_review', 'reviewed'] } }
 
 /**
  * College admin + platform admin surface.
@@ -28,17 +38,20 @@ export async function orgRoutes(app: FastifyInstance) {
   /** Platform admin provisions a college. */
   app.post('/', { preHandler: requireRole('platform_admin') }, async (request, reply) => {
     const body = createOrgSchema.parse(request.body)
-    const existing = await prisma.organization.findUnique({ where: { slug: body.slug } })
-    if (existing) throw conflict('That college code is taken', 'SLUG_TAKEN')
-
     const org = await administrativeWrite(request, async (tx) => {
       const created = await tx.organization.create({
         data: { name: body.name, slug: body.slug, state: body.state ?? null, city: body.city ?? null },
       })
+      // The restricted role may use the database default but cannot set prices.
       await tx.subscription.create({
         data: { orgId: created.id, seats: body.seats, status: 'trial' },
       })
       return created
+    }).catch((error: unknown) => {
+      if (duplicate(error)) {
+        throw conflict('That college code is taken', 'SLUG_TAKEN')
+      }
+      throw error
     })
 
     return reply.code(201).send({ id: org.id, slug: org.slug })
@@ -51,7 +64,10 @@ export async function orgRoutes(app: FastifyInstance) {
 
     const cohort = await administrativeWrite(request, tx => tx.cohort.create({
       data: { orgId, name: body.name, year: body.year },
-    }))
+    })).catch((error: unknown) => {
+      if (duplicate(error)) throw conflict('This college already has a cohort with that name.', 'COHORT_EXISTS')
+      throw error
+    })
     return reply.code(201).send({ id: cohort.id })
   })
 
@@ -60,17 +76,17 @@ export async function orgRoutes(app: FastifyInstance) {
     const orgId = await adminOrgId(request)
 
     const memberships = await prisma.orgMembership.findMany({
-      where: { orgId, role: 'student' },
+      where: { orgId, role: 'student', user: enrolledStudent(orgId) },
       include: {
         user: {
           select: {
             name: true, email: true,
             studentProfile: {
               include: {
-                cohort: true,
-                submissions: { include: { feedback: true } },
+                cohort: { select: { orgId: true, name: true } },
+                submissions: { where: submittedOriginal, select: { status: true, feedback: { select: { id: true } } } },
                 mentorAssignments: {
-                  where: { endedAt: null },
+                  where: { endedAt: null, mentor: verifiedMentor },
                   include: { mentor: { include: { user: { select: { name: true } } } } },
                 },
               },
@@ -85,13 +101,13 @@ export async function orgRoutes(app: FastifyInstance) {
         .filter((m) => m.user.studentProfile)
         .map((m) => {
           const sp = m.user.studentProfile!
-          const reviewed = sp.submissions.filter((s) => s.feedback).length
+          const reviewed = sp.submissions.filter(s => s.status === 'reviewed' && s.feedback).length
           const current = sp.mentorAssignments[0]
           return {
             studentId: sp.id,
             name: m.user.name,
             email: m.user.email,
-            cohort: sp.cohort?.name ?? null,
+            cohort: sp.cohort?.orgId === orgId ? sp.cohort.name : null,
             languages: readList(sp.preferredLanguages) as Language[],
             submissions: sp.submissions.length,
             reviewed,
@@ -111,7 +127,7 @@ export async function orgRoutes(app: FastifyInstance) {
 
     const studentIds = (
       await prisma.orgMembership.findMany({
-        where: { orgId, role: 'student' },
+        where: { orgId, role: 'student', user: enrolledStudent(orgId) },
         include: { user: { select: { studentProfile: true } } },
       })
     )
@@ -124,19 +140,23 @@ export async function orgRoutes(app: FastifyInstance) {
     })
 
     // Roll rubric scores up by criterion key, carrying a human label.
-    const byKey = new Map<string, { label: string; sum: number; count: number }>()
-    for (const f of feedback) {
+    // Keep raw rubric units. A 4/5 and an 8/10 must not become an average of 6/5.
+    const byKey = new Map<string, { key: string; max: number; label: string; sum: number; count: number }>()
+    for (const { evaluation: f } of bestEvaluations(feedback)) {
       const scores = readRecord(f.rubricScores)
-      const rubric = readObjectList<{ key: string; label: string }>(
+      const rubric = readObjectList<{ key: string; label: string; max: number }>(
         f.submission.assignment.rubric,
       )
       for (const [key, value] of Object.entries(scores)) {
-        if (typeof value !== 'number') continue
-        const label = rubric.find((c) => c.key === key)?.label ?? SKILL_LABELS[key as keyof typeof SKILL_LABELS] ?? key
-        const bucket = byKey.get(key) ?? { label, sum: 0, count: 0 }
+        const criterion = rubric.find(c => c.key === key)
+        if (!criterion || !(criterion.max > 0) || typeof value !== 'number') continue
+        const { max } = criterion
+        const group = JSON.stringify([key, max])
+        const label = criterion.label ?? SKILL_LABELS[key as keyof typeof SKILL_LABELS] ?? key
+        const bucket = byKey.get(group) ?? { key, max, label, sum: 0, count: 0 }
         bucket.sum += value
         bucket.count += 1
-        byKey.set(key, bucket)
+        byKey.set(group, bucket)
       }
     }
 
@@ -147,8 +167,9 @@ export async function orgRoutes(app: FastifyInstance) {
     })
 
     const totalSubmissions = await prisma.submission.count({
-      where: { studentId: { in: studentIds } },
+      where: { studentId: { in: studentIds }, ...submittedOriginal },
     })
+    const totalReviewed = feedback.filter(f => f.submission.attempt === 1 && f.submission.status === 'reviewed').length
 
     /**
      * Live-lecture engagement, same aggregate-only rule as the rest of this
@@ -173,8 +194,8 @@ export async function orgRoutes(app: FastifyInstance) {
     return {
       cohortSize: studentIds.length,
       totalSubmissions,
-      totalReviewed: feedback.length,
-      reviewRate: totalSubmissions === 0 ? 0 : Number((feedback.length / totalSubmissions).toFixed(2)),
+      totalReviewed,
+      reviewRate: totalSubmissions === 0 ? 0 : Number((totalReviewed / totalSubmissions).toFixed(2)),
       live: {
         registrations: registered,
         attended,
@@ -182,8 +203,9 @@ export async function orgRoutes(app: FastifyInstance) {
         recordingsWatched,
         recordingsCompleted,
       },
-      skillAverages: [...byKey.entries()].map(([key, b]) => ({
-        key,
+      skillAverages: [...byKey.values()].map(b => ({
+        key: b.key,
+        max: b.max,
         label: b.label,
         average: Number((b.sum / b.count).toFixed(2)),
         sampleSize: b.count,
@@ -211,6 +233,8 @@ export async function orgRoutes(app: FastifyInstance) {
       seats: subscription?.seats ?? 0,
       seatsUsed: used,
       status: subscription?.status ?? 'none',
+      standardPrice: STANDARD_SEAT_PRICE,
+      recordedPricePerSeatPaise: subscription?.pricePerSeat ?? null,
     }
   })
 
@@ -246,9 +270,10 @@ export async function orgRoutes(app: FastifyInstance) {
       where: {
         orgId,
         role: 'student',
-        ...(query.cohortId
-          ? { user: { studentProfile: { cohortId: query.cohortId } } }
-          : {}),
+        user: {
+          ...enrolledStudent(orgId),
+          ...(query.cohortId ? { studentProfile: { cohortId: query.cohortId } } : {}),
+        },
       },
       include: { user: { select: { studentProfile: { select: { id: true } } } } },
     })

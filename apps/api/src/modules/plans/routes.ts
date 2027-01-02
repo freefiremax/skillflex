@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma, readObjectList } from '@skillflex/db'
-import { badRequest, currentStudentId, notFound, requireRole } from '../../lib/auth.js'
-import { buildWeeklyPlan, type PlanItem } from './service.js'
+import { badRequest, conflict, currentStudentId, notFound, requireRole } from '../../lib/auth.js'
+import { buildWeeklyPlan, visiblePlanSources, withPlanLock, type PlanItem } from './service.js'
 
 /**
  * Weekly improvement plan.
@@ -41,11 +41,12 @@ export async function planRoutes(app: FastifyInstance) {
     const studentId = currentStudentId(request)
     const plans = await prisma.weeklyPlan.findMany({
       where: { studentId },
-      orderBy: { weekOf: 'desc' },
+      orderBy: [{ weekOf: 'desc' }, { version: 'desc' }],
     })
 
+    const visibleIds = await visiblePlanSources(studentId)
     return {
-      plans: plans.map((p) => ({
+      plans: plans.filter(plan => readObjectList<string>(plan.sourceFeedbackIds).every(id => visibleIds.has(id))).map((p) => ({
         id: p.id,
         weekOf: p.weekOf,
         items: readObjectList<PlanItem>(p.items),
@@ -60,34 +61,33 @@ export async function planRoutes(app: FastifyInstance) {
     const { id, index } = request.params as { id: string; index: string }
     const { done } = (request.body ?? {}) as { done?: boolean }
 
-    /**
-     * All three failures below used to answer 200 — a missing plan returned
-     * { ok: false }, and a bad index returned { ok: true } having changed
-     * nothing. The client treats both as success and refetches, so the tick
-     * silently bounces back with nothing to explain it. A plan can be
-     * regenerated between render and click, which makes a stale index a real
-     * case rather than a hypothetical one.
-     */
+    if (typeof done !== 'boolean') throw badRequest('Choose a checked or unchecked state.', 'BAD_ITEM_STATE')
     const i = Number(index)
-    if (!Number.isInteger(i) || i < 0) {
+    if (!/^\d+$/.test(index) || !Number.isSafeInteger(i)) {
       throw badRequest('Item index must be a non-negative integer', 'BAD_ITEM_INDEX')
     }
 
-    // Scoped to studentId, so another student's plan is indistinguishable from a
-    // plan that does not exist. That is deliberate.
-    const plan = await prisma.weeklyPlan.findFirst({ where: { id, studentId } })
-    if (!plan) throw notFound('Plan not found')
+    return withPlanLock(studentId, async tx => {
+      const plan = await tx.weeklyPlan.findFirst({ where: { id, studentId } })
+      if (!plan) throw notFound('Plan not found')
+      const sources = readObjectList<string>(plan.sourceFeedbackIds)
+      if ((await visiblePlanSources(studentId, sources, tx)).size !== new Set(sources).size) {
+        throw notFound('Plan not found')
+      }
+      const newer = await tx.weeklyPlan.findFirst({
+        where: { studentId, weekOf: plan.weekOf, version: { gt: plan.version } },
+        select: { id: true },
+      })
+      if (newer) throw conflict('Your plan changed. Check the updated tasks and try again.', 'PLAN_CHANGED')
 
-    const items = readObjectList<PlanItem>(plan.items)
-    const item = items[i]
-    if (!item) throw notFound(`This plan has no item ${i} — it may have been regenerated`)
-
-    // Nothing to write when the box is already in the requested state.
-    if (item.done !== Boolean(done)) {
-      item.done = Boolean(done)
-      await prisma.weeklyPlan.update({ where: { id }, data: { items } })
-    }
-
-    return { ok: true, items }
+      const items = readObjectList<PlanItem>(plan.items)
+      const item = items[i]
+      if (!item) throw notFound('Plan item not found')
+      if (item.done !== done) {
+        item.done = done
+        await tx.weeklyPlan.update({ where: { id }, data: { items } })
+      }
+      return { ok: true, items }
+    })
   })
 }

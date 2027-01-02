@@ -1,3 +1,7 @@
+import { averageRubricPct } from '../progress/service.js'
+import { publishedAssignment } from '../curriculum/visibility.js'
+import { rubricPercent } from '../submissions/scoring.js'
+import { uniqueConflict } from '../submissions/lifecycle.js'
 import type { FastifyInstance } from 'fastify'
 import { prisma, readObjectList, readRecord } from '@skillflex/db'
 import { createFeedbackSchema, type RubricCriterion } from '@skillflex/shared'
@@ -30,15 +34,15 @@ export async function feedbackRoutes(app: FastifyInstance) {
       include: { assignment: true, feedback: true },
     })
     if (!submission) throw notFound('Submission not found')
-    if (submission.feedback) {
-      throw conflict('This submission already has feedback', 'FEEDBACK_EXISTS')
-    }
-
     // Only the student's CURRENT mentor can review. A mentor who was switched
     // away from keeps their past feedback but loses write access.
     const active = await currentMentorFor(submission.studentId)
     if (active?.mentorId !== mentorId) {
       throw forbidden('This student is not currently assigned to you')
+    }
+
+    if (submission.feedback) {
+      throw conflict('This submission already has feedback', 'FEEDBACK_EXISTS')
     }
 
     // Scores must line up with the assignment's rubric — otherwise the
@@ -48,15 +52,32 @@ export async function feedbackRoutes(app: FastifyInstance) {
     for (const [key, value] of Object.entries(body.rubricScores)) {
       const criterion = rubric.find((c) => c.key === key)
       if (!validKeys.has(key) || !criterion) {
-        throw badRequest(`Unknown rubric key "${key}"`, 'BAD_RUBRIC_KEY')
+        throw badRequest('Unknown rubric criterion', 'BAD_RUBRIC_KEY')
       }
       if (value > criterion.max) {
-        throw badRequest(`"${key}" is out of ${criterion.max}, got ${value}`, 'SCORE_OUT_OF_RANGE')
+        throw badRequest('A rubric score exceeds its maximum', 'SCORE_OUT_OF_RANGE')
       }
     }
 
+    if (rubric.some(c => !Object.hasOwn(body.rubricScores, c.key))) {
+      throw badRequest('Score every rubric criterion before sending feedback.', 'INCOMPLETE_RUBRIC')
+    }
+
     const feedback = await prisma.$transaction(async (tx) => {
-      const created = await tx.feedback.create({
+      // Serialize with assignment closure and mentor revocation.
+      const activeRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT a.id FROM public.mentor_assignments a
+        JOIN public.mentor_profiles m ON m.id = a."mentorId"
+        WHERE a."studentId" = ${submission.studentId} AND a."mentorId" = ${mentorId}
+          AND a."endedAt" IS NULL AND m."isVerified"
+        FOR SHARE OF a, m`
+      if (!activeRows.length) throw forbidden('Review access has changed')
+      const claimed = await tx.submission.updateMany({
+        where: { id: submission.id, legacyReview: false, status: { in: ['submitted', 'in_review'] } },
+        data: { status: 'reviewed' },
+      })
+      if (claimed.count !== 1) throw conflict('This attempt is not awaiting review', 'REVIEW_CLOSED')
+      return tx.feedback.create({
         data: {
           submissionId: body.submissionId,
           mentorId,
@@ -66,11 +87,9 @@ export async function feedbackRoutes(app: FastifyInstance) {
           nextStep: body.nextStep ?? null,
         },
       })
-      await tx.submission.update({
-        where: { id: body.submissionId },
-        data: { status: 'reviewed' },
-      })
-      return created
+    }).catch(error => {
+      if (uniqueConflict(error)) throw conflict('This submission already has feedback', 'FEEDBACK_EXISTS')
+      throw error
     })
 
     return reply.code(201).send({ id: feedback.id, submissionId: feedback.submissionId })
@@ -84,7 +103,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
     const studentId = currentStudentId(request)
 
     const feedback = await prisma.feedback.findMany({
-      where: { submission: { studentId } },
+      where: { submission: { studentId, assignment: publishedAssignment } },
       include: {
         mentor: { include: { user: { select: { name: true } } } },
         // `lesson` is new here: the feedback card links back to the video it was
@@ -96,6 +115,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
     })
 
     return {
+      overallScore: feedback.some(f => f.submission.status === 'reviewed') ? await averageRubricPct(studentId) : null,
       feedback: await Promise.all(
         feedback.map(async (f) => ({
           id: f.id,
@@ -107,6 +127,9 @@ export async function feedbackRoutes(app: FastifyInstance) {
             id: f.submission.assignment.lesson.id,
             title: f.submission.assignment.lesson.title,
           },
+          score: f.submission.status === 'reviewed' ? rubricPercent(f.submission.assignment.rubric, f.rubricScores) : null,
+          attempt: f.submission.attempt,
+          legacyReview: f.submission.legacyReview,
           submissionId: f.submissionId,
           playbackUrl: f.submission.media
             ? await submissionPlayback(currentUser(request), f.submission.media)
@@ -125,7 +148,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
   app.get('/:id', { preHandler: requireRole('student', 'mentor') }, async (request) => {
     const { id } = request.params as { id: string }
     const feedback = await prisma.feedback.findUnique({
-      where: { id },
+      where: { id, ...(request.auth?.role === 'student' ? { submission: { assignment: publishedAssignment } } : {}) },
       include: {
         mentor: { include: { user: { select: { name: true } } } },
         submission: { include: { assignment: true, media: true } },
@@ -140,6 +163,7 @@ export async function feedbackRoutes(app: FastifyInstance) {
 
     return {
       id: feedback.id,
+      attempt: feedback.submission.attempt,
       at: feedback.createdAt,
       mentor: feedback.mentor.user.name,
       assignment: feedback.submission.assignment.title,

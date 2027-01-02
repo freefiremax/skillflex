@@ -28,10 +28,9 @@ interface HistoryResponse {
 }
 
 interface ChatResponse {
-  reply: string
+  reply: string | null
   engine: string
-  /** false when the support table has not been created yet — see routes.ts. */
-  saved: boolean
+  saved: true
 }
 
 /** The three things people actually arrive here with. */
@@ -45,6 +44,8 @@ export default function AiSupportPage() {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState<string | null>(null)
+  const [retry, setRetry] = useState<{ message: string; requestId: string } | null>(null)
+  const sending = useRef(false)
   const endRef = useRef<HTMLDivElement>(null)
 
   const history = useQuery({
@@ -53,15 +54,15 @@ export default function AiSupportPage() {
   })
 
   const send = useMutation({
-    mutationFn: (message: string) => api.post<ChatResponse>('/support/chat', { message }),
-    onSuccess: () => {
-      setPending(null)
-      queryClient.invalidateQueries({ queryKey: ['support-history'] })
+    mutationFn: (input: { message: string; requestId: string }) => api.post<ChatResponse>('/support/chat', input),
+    onSuccess: async () => {
+      setDraft('')
+      await queryClient.invalidateQueries({ queryKey: ['support-history'] })
     },
-    // The message stays on screen on failure: the server stored the user's turn
-    // before it tried to answer, so dropping it here would contradict the thread
-    // they see after a reload.
-    onError: () => setPending(null),
+    onSettled: () => {
+      setPending(null)
+      sending.current = false
+    },
   })
 
   const messages = history.data?.messages ?? []
@@ -71,15 +72,16 @@ export default function AiSupportPage() {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, pending, send.isPending])
 
-  const submit = (text: string) => {
+  const submit = (text: string, retryReply = false) => {
     const message = text.trim()
-    if (!message || send.isPending) return
-    setDraft('')
+    if (!message || sending.current) return
+    sending.current = true
+    const input = (retryReply || send.isError) && retry?.message === message ? retry : { message, requestId: crypto.randomUUID() }
+    setRetry(input)
+    setDraft(message)
     setPending(message)
-    send.mutate(message)
+    send.mutate(input)
   }
-
-  const saved = send.data?.saved ?? true
 
   return (
     <div className="stack">
@@ -94,11 +96,15 @@ export default function AiSupportPage() {
         </p>
       </div>
 
-      {!saved && (
-        <Alert tone="warn">
-          Answering, but not saving this thread — the support table hasn't been created on the
-          server yet. Your messages won't be here after a reload.
+      {send.isSuccess && (
+        <Alert tone={send.data.reply === null ? 'warn' : 'ok'}>
+          {send.data.reply === null
+            ? 'Message saved. The assistant could not reply.'
+            : 'Message saved.'}
         </Alert>
+      )}
+      {send.isSuccess && send.data.reply === null && retry && (
+        <button type="button" className="btn btn-ghost" onClick={() => submit(retry.message, true)}>Retry reply</button>
       )}
 
       <Card>
@@ -168,7 +174,7 @@ export default function AiSupportPage() {
             disabled={send.isPending}
           />
           <button className="btn btn-primary" type="submit" disabled={send.isPending || !draft.trim()}>
-            Send
+            {send.isPending ? 'Sending…' : send.isError && retry?.message === draft.trim() ? 'Retry' : 'Send'}
           </button>
         </form>
       </Card>

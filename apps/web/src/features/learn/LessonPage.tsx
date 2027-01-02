@@ -1,23 +1,24 @@
+import { attemptMessage, type AttemptState, attemptAction } from '../submit/attempts'
 import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { LANGUAGE_LABELS, type Language } from '@skillflex/shared'
+import { PlaybackLabel, type LessonPlayback } from './LessonPlayback'
+import { useTranslation } from '../../lib/i18n'
+import { LANGUAGE_LABELS } from '@skillflex/shared'
 import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
 import { useActivityTracker } from '../../lib/useActivityTracker'
 import { ActivityStatusCard } from '../../components/ActivityStatusCard'
 import { Card, ErrorNote, Loading, Pill, PlaybackVideo } from '../../components/ui'
 
-interface LessonDetail {
+interface LessonDetail extends LessonPlayback {
   id: string
   title: string
   summary: string | null
   durationSeconds: number | null
   track: { id: string; title: string }
   module: { id: string; title: string }
-  availableLanguages: Language[]
-  playbackUrl: string | null
-  assignments: Array<{
+  assignments: Array<AttemptState & {
     id: string
     title: string
     brief: string
@@ -35,7 +36,8 @@ interface LessonDetail {
 
 export default function LessonPage() {
   const { id } = useParams<{ id: string }>()
-  const { me, language, setLanguage } = useAuth()
+  const { me } = useAuth()
+  const { language, setLanguage, t } = useTranslation()
   const navigate = useNavigate()
   const [lastInteractionAt, setLastInteractionAt] = useState(0)
   const lastVideoProgressRef = useRef<{ time: number; at: number }>({ time: 0, at: 0 })
@@ -64,7 +66,6 @@ export default function LessonPage() {
   if (error) return <ErrorNote error={error} />
   if (!data) return null
 
-  const hasThisLanguage = data.availableLanguages.includes(language)
 
   return (
     <div className="stack">
@@ -88,12 +89,15 @@ export default function LessonPage() {
         }}
       >
         <PlaybackVideo
+          key={data.playbackUrl}
           className="video-frame video-frame-wide"
           src={data.playbackUrl}
-          missingTitle="Video coming soon"
-          missingBody="This lesson's recording hasn't been uploaded to this environment yet."
+          missingTitle={t('lessons.no_video')}
+          missingBody={data.playbackUrl ? t('lessons.load_failed') : ''}
         />
       </div>
+
+      {data.playbackUrl && <div role="status"><PlaybackLabel lesson={data} /></div>}
 
       <ActivityStatusCard
         uiState={activity.uiState}
@@ -103,33 +107,29 @@ export default function LessonPage() {
         onRefresh={() => void activity.refreshStatus()}
       />
 
-      {/* Language availability is honest: we say which languages exist rather
-          than silently serving English and calling it multilingual. */}
-      <Card className="card-tight">
-        <div className="row-between wrap">
-          <span className="tiny faint">AVAILABLE IN</span>
-          <div className="row wrap" style={{ gap: '0.35rem' }}>
-            {data.availableLanguages.map((l) => (
-              <button
-                key={l}
-                type="button"
-                className={`btn btn-sm ${l === language ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => {
-                  setLanguage(l)
-                  setLastInteractionAt(Date.now())
-                }}
-              >
-                {LANGUAGE_LABELS[l]}
-              </button>
-            ))}
+      {data.availableLanguages.length > 0 && (
+        <Card className="card-tight">
+          <div className="row-between wrap">
+            <span className="tiny faint">{t('lessons.available_in')}</span>
+            <div className="row wrap" style={{ gap: '0.35rem' }}>
+              {data.availableLanguages.map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  className={`btn btn-sm ${l === language ? 'btn-primary' : 'btn-ghost'}`}
+                  aria-pressed={l === language}
+                  onClick={() => {
+                    setLanguage(l)
+                    setLastInteractionAt(Date.now())
+                  }}
+                >
+                  {LANGUAGE_LABELS[l]}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-        {!hasThisLanguage && (
-          <div className="tiny warn" style={{ marginTop: '0.5rem', color: 'var(--warn)' }}>
-            Not available in {LANGUAGE_LABELS[language]} yet — showing the closest version.
-          </div>
-        )}
-      </Card>
+        </Card>
+      )}
 
       {data.assignments.length > 0 && (
         <>
@@ -148,6 +148,7 @@ export default function LessonPage() {
                 ))}
               </div>
 
+              <p className="small dim">{attemptMessage(a)}</p>
               <button
                 className="btn btn-primary btn-block"
                 onClick={() => {
@@ -155,7 +156,7 @@ export default function LessonPage() {
                   navigate(`/assignments/${a.id}/record`)
                 }}
               >
-                {a.mySubmission ? 'Record it again' : 'Record my answer'}
+                {attemptAction(a)}
               </button>
 
               {/* The other end of the loop. Without this the video is where the

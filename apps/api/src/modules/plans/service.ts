@@ -1,3 +1,4 @@
+import { publishedAssignment } from '../curriculum/visibility.js'
 import { prisma, readObjectList, readRecord } from '@skillflex/db'
 import { startOfWeekIST, type RubricCriterion } from '@skillflex/shared'
 
@@ -21,6 +22,17 @@ function startOfWeek(d: Date): Date {
   return startOfWeekIST(d)
 }
 
+type PlanTx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0]
+
+// Generation and checkbox edits must see each other's committed version,
+// including when two tabs open a plan that doesn't exist yet.
+export function withPlanLock<T>(studentId: string, work: (tx: PlanTx) => Promise<T>) {
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${studentId}, 8744))`
+    return work(tx)
+  }, { isolationLevel: 'ReadCommitted' })
+}
+
 /**
  * Build (or return) this week's plan for a student.
  *
@@ -33,13 +45,17 @@ function startOfWeek(d: Date): Date {
  * (input: real Feedback rows, output: items each carrying a sourceFeedbackId)
  * stays the same, and that contract is what keeps AI in a derived-only role.
  */
-export async function buildWeeklyPlan(studentId: string) {
+export function buildWeeklyPlan(studentId: string) {
+  return withPlanLock(studentId, tx => currentPlan(tx, studentId))
+}
+
+async function currentPlan(tx: PlanTx, studentId: string) {
   const weekOf = startOfWeek(new Date())
 
-  const recentFeedback = await prisma.feedback.findMany({
-    where: { submission: { studentId } },
+  const recentFeedback = await tx.feedback.findMany({
+    where: { submission: { studentId, assignment: publishedAssignment } },
     include: { submission: { include: { assignment: true } }, mentor: { include: { user: { select: { name: true } } } } },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 5,
   })
 
@@ -47,7 +63,7 @@ export async function buildWeeklyPlan(studentId: string) {
   if (recentFeedback.length === 0) return null
 
   const sourceIds = recentFeedback.map((f) => f.id)
-  const existing = await prisma.weeklyPlan.findFirst({
+  const existing = await tx.weeklyPlan.findFirst({
     where: { studentId, weekOf },
     orderBy: { version: 'desc' },
   })
@@ -55,30 +71,31 @@ export async function buildWeeklyPlan(studentId: string) {
   // Regenerate only if new feedback landed since the plan was built.
   if (existing) {
     const known = new Set(readObjectList<string>(existing.sourceFeedbackIds))
-    const isStale = sourceIds.some((id) => !known.has(id))
+    const isStale = known.size !== sourceIds.length || sourceIds.some(id => !known.has(id))
     if (!isStale) return existing
-
-    return prisma.weeklyPlan.create({
-      data: {
-        studentId,
-        weekOf,
-        version: existing.version + 1,
-        sourceFeedbackIds: sourceIds,
-        items: composeItems(recentFeedback),
-        model: 'rule-based-v1',
-      },
-    })
   }
 
-  return prisma.weeklyPlan.create({
+  // Within one week, dedupe and progress both identify tasks by normalized
+  // title. Keep checks for retained tasks while updating their provenance.
+  const completed = new Set(readObjectList<PlanItem>(existing?.items)
+    .filter(item => item.done).map(item => taskKey(item.title)))
+  const items = composeItems(recentFeedback).map(item => ({
+    ...item, done: completed.has(taskKey(item.title)),
+  }))
+  return tx.weeklyPlan.create({
     data: {
       studentId,
       weekOf,
+      version: (existing?.version ?? 0) + 1,
       sourceFeedbackIds: sourceIds,
-      items: composeItems(recentFeedback),
+      items,
       model: 'rule-based-v1',
     },
   })
+}
+
+export function taskKey(title: string) {
+  return title.trim().toLowerCase()
 }
 
 interface FeedbackWithContext {
@@ -144,9 +161,17 @@ function composeItems(feedback: FeedbackWithContext[]): PlanItem[] {
 function dedupe(items: PlanItem[]): PlanItem[] {
   const seen = new Set<string>()
   return items.filter((i) => {
-    const key = i.title.toLowerCase().trim()
+    const key = taskKey(i.title)
     if (seen.has(key)) return false
     seen.add(key)
     return true
   })
+}
+
+export async function visiblePlanSources(studentId: string, ids?: string[], db: PlanTx = prisma) {
+  const rows = await db.feedback.findMany({
+    where: { ...(ids ? { id: { in: ids } } : {}), submission: { studentId, assignment: publishedAssignment } },
+    select: { id: true },
+  })
+  return new Set(rows.map(row => row.id))
 }

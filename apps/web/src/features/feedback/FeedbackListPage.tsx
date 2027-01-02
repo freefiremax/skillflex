@@ -5,6 +5,9 @@ import { api } from '../../lib/api'
 import { Empty, ErrorNote, Loading, PlaybackVideo, formatDate } from '../../components/ui'
 
 interface FeedbackItem {
+  score: number | null
+  attempt: number
+  legacyReview: boolean
   id: string
   at: string
   mentor: string
@@ -27,7 +30,7 @@ export default function FeedbackListPage() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['my-feedback'],
-    queryFn: () => api.get<{ feedback: FeedbackItem[] }>('/feedback/mine'),
+    queryFn: () => api.get<{ feedback: FeedbackItem[]; overallScore: number | null }>('/feedback/mine'),
   })
 
   useEffect(() => {
@@ -85,8 +88,8 @@ export default function FeedbackListPage() {
             boxShadow: 'var(--shadow)',
           }}
         >
-          <b style={{ fontSize: '22px', display: 'block', color: 'var(--master-green-dark)' }}>4.0</b>
-          <span style={{ fontSize: '11px', color: 'var(--master-muted)', fontWeight: 600 }}>overall</span>
+          <b style={{ fontSize: '22px', display: 'block', color: 'var(--master-green-dark)' }}>{data?.overallScore == null ? '—' : `${data.overallScore}%`}</b>
+          <span style={{ fontSize: '11px', color: 'var(--master-muted)', fontWeight: 600 }}>best-attempt average</span>
         </div>
       </div>
 
@@ -125,7 +128,7 @@ export default function FeedbackListPage() {
                       height: '42px',
                       borderRadius: '50%',
                       background: 'linear-gradient(145deg, #ede5fc, #ded0f7)',
-                      border: '1px solid var(--border)',
+                      border: '1px solid var(--line)',
                       color: 'var(--master-green-dark)',
                       display: 'grid',
                       placeItems: 'center',
@@ -138,8 +141,9 @@ export default function FeedbackListPage() {
                   </div>
                   <div>
                     <h2 style={{ fontSize: '20px', fontWeight: 800, margin: '0 0 3px' }}>
-                      {f.assignment}
+                      {f.assignment} · {f.legacyReview ? 'Earlier submission' : f.attempt === 2 ? 'Resubmission' : 'Original submission'}
                     </h2>
+                    {f.score !== null && <p className="small">Evaluation score: {Math.round(f.score)}%</p>}
                     <div style={{ fontSize: '13px', color: 'var(--master-muted)' }}>
                       {f.mentor} · {formatDate(f.at)}
                     </div>
@@ -295,7 +299,7 @@ export default function FeedbackListPage() {
                     style={{
                       height: '44px',
                       borderRadius: '14px',
-                      border: '1px solid var(--border)',
+                      border: '1px solid var(--line)',
                       background: '#fff',
                       color: 'var(--master-ink)',
                       fontWeight: 700,

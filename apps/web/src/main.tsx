@@ -16,6 +16,16 @@ const queryClient = new QueryClient({
   },
 })
 
+// A different user can submit, review or switch while this tab is open.
+// Revalidate workflow screens on return, leaving static catalogue caching alone.
+for (const key of [
+  'my-week', 'my-feedback', 'lesson', 'assignment', 'plan-current', 'progress-me',
+  'org-report', 'org-students', 'org-subscription', 'mentor-health',
+  'mentor-queue', 'mentor-roster', 'mentor-health-me', 'submission',
+]) {
+  queryClient.setQueryDefaults([key], { staleTime: 0, refetchOnWindowFocus: true, gcTime: 0 })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

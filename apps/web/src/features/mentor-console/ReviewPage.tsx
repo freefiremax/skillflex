@@ -5,6 +5,8 @@ import { api } from '../../lib/api'
 import { Alert, Card, ErrorNote, Loading, PlaybackVideo } from '../../components/ui'
 
 interface SubmissionDetail {
+  attempt: number
+  legacyReview: boolean
   id: string
   status: string
   note: string | null
@@ -69,7 +71,7 @@ export default function ReviewPage() {
       <div>
         <div className="tiny faint">{data.lesson}</div>
         <h1>{data.student}</h1>
-        <p className="small">{data.assignment.title}</p>
+        <p className="small">{data.assignment.title} · {data.legacyReview ? 'Earlier submission' : data.attempt === 2 ? 'Resubmission' : 'Original submission'}</p>
       </div>
 
       <PlaybackVideo
@@ -91,8 +93,8 @@ export default function ReviewPage() {
         <div className="small dim">{data.assignment.brief}</div>
       </Card>
 
-      {data.feedback ? (
-        <Alert tone="ok">You already reviewed this one.</Alert>
+      {data.feedback || data.legacyReview ? (
+        <Alert tone="ok">{data.legacyReview ? 'Earlier submission awaiting a history check.' : 'This attempt has already been reviewed.'}</Alert>
       ) : (
         <>
           <div className="section-title">Scores</div>

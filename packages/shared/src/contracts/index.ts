@@ -18,13 +18,15 @@ export const passwordSchema = z.string().min(8, 'At least 8 characters')
 // Auth
 // ---------------------------------------------------------------------------
 
+const collegeCode = z.string().trim().min(2).max(120).regex(/^[a-z0-9-]+$/)
+
 export const registerSchema = z.object({
   name: z.string().trim().min(2).max(120),
   email: emailSchema,
   password: passwordSchema,
   role: z.enum(['student', 'mentor']).default('student'),
   /** Colleges are joined by slug at signup; mentors pass nothing. */
-  orgSlug: z.string().trim().min(2).max(120).regex(/^[a-z0-9-]+$/).optional(),
+  orgSlug: collegeCode.optional(),
   preferredLanguages: z.array(z.enum(SUPPORTED_LANGUAGES)).min(1).default(['en', 'hi']),
   /** DPDP: video consent must be explicit and captured at signup. */
   consentVideoRecording: z.boolean().default(false),
@@ -72,6 +74,7 @@ export const createAssignmentSchema = z.object({
 // ---------------------------------------------------------------------------
 
 export const createSubmissionSchema = z.object({
+  attempt: z.union([z.literal(1), z.literal(2)]).default(1),
   assignmentId: cuid,
   mediaId: cuid,
   note: z.string().max(1000).optional(),
@@ -86,7 +89,7 @@ export type CreateSubmissionInput = z.infer<typeof createSubmissionSchema>
 export const createFeedbackSchema = z.object({
   submissionId: cuid,
   rubricScores: z.record(z.string(), z.number().int().min(0).max(10)),
-  freeform: z.string().min(20, 'Give the student something real to work with'),
+  freeform: z.string().trim().min(20, 'Give the student something real to work with'),
   strengths: z.string().max(2000).optional(),
   nextStep: z.string().max(2000).optional(),
 })
@@ -124,7 +127,7 @@ export const updateMentorProfileSchema = z.object({
 
 export const createOrgSchema = z.object({
   name: z.string().min(2),
-  slug: z.string().min(2).regex(/^[a-z0-9-]+$/),
+  slug: collegeCode,
   state: z.string().optional(),
   city: z.string().optional(),
   seats: z.number().int().min(1).default(100),
@@ -267,6 +270,7 @@ export type RecordBattleAttemptInput = z.infer<typeof recordBattleAttemptSchema>
 // ---------------------------------------------------------------------------
 
 export const sendSupportMessageSchema = z.object({
+  requestId: z.uuid().optional(),
   message: z.string().trim().min(1, 'Type what went wrong').max(1000),
 })
 export type SendSupportMessageInput = z.infer<typeof sendSupportMessageSchema>

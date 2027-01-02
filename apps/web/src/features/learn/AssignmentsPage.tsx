@@ -1,3 +1,4 @@
+import { attemptMessage, type AttemptState, attemptAction } from '../submit/attempts'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
@@ -12,7 +13,7 @@ import { Card, Empty, ErrorNote, Loading, Pill, StatusPill } from '../../compone
  * direction: the video that set it, and the feedback it earned.
  */
 
-interface WeekAssignment {
+interface WeekAssignment extends AttemptState {
   id: string
   title: string
   brief: string
@@ -20,6 +21,7 @@ interface WeekAssignment {
   lesson: { id: string; title: string }
   track: string
   status: string
+  score: number | null
   submissionId: string | null
   hasFeedback: boolean
 }
@@ -35,7 +37,7 @@ export default function AssignmentsPage() {
   const all = week.data?.assignments ?? []
   const pending = all.filter((a) => a.status === 'not_started')
   const awaiting = all.filter((a) => ['submitted', 'in_review'].includes(a.status))
-  const done = all.filter((a) => a.status === 'reviewed')
+  const done = all.filter((a) => !pending.includes(a) && !awaiting.includes(a))
 
   return (
     <div className="stack">
@@ -75,6 +77,8 @@ export default function AssignmentsPage() {
                 <Pill>{Math.round(a.maxDurationSeconds / 60)} min max</Pill>
               </div>
 
+              <p className="small dim">{attemptMessage(a)}</p>
+              {a.score !== null && <p className="small">Highest evaluated score: {Math.round(a.score)}%</p>}
               {/* Three ways out of one card: the video it came from, the recorder,
                   and the feedback if a mentor has written any. */}
               <div className="link-row">
@@ -86,7 +90,7 @@ export default function AssignmentsPage() {
                   className="link-chip"
                   onClick={() => navigate(`/assignments/${a.id}/record`)}
                 >
-                  {a.status === 'not_started' ? '● Record my answer' : '● Record again'}
+                  {attemptAction(a)}
                 </button>
                 {a.hasFeedback && (
                   <Link to="/feedback" className="link-chip link-chip-ok">

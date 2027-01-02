@@ -1,3 +1,4 @@
+import { attemptMessage, type AttemptState } from '../submit/attempts'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -5,7 +6,18 @@ import { api } from '../../lib/api'
 import { useRecorder } from '../../lib/useRecorder'
 import { Alert, Card, ErrorNote, Loading, Pill, formatDuration } from '../../components/ui'
 
-interface AssignmentDetail {
+interface AssignmentDetail extends AttemptState {
+  score: number | null
+  scoreChange: number | null
+  history: Array<{
+    score: number | null
+    id: string
+    attempt: number
+    legacyReview: boolean
+    submittedAt: string | null
+    playbackUrl: string | null
+    feedbackId: string | null
+  }>
   id: string
   title: string
   brief: string
@@ -31,6 +43,8 @@ export default function RecordPage() {
     queryKey: ['assignment', id],
     queryFn: () => api.get<AssignmentDetail>(`/curriculum/assignments/${id}`),
     enabled: Boolean(id),
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 
   const maxSeconds = data?.maxDurationSeconds ?? 120
@@ -48,7 +62,7 @@ export default function RecordPage() {
    */
   const submit = useMutation({
     mutationFn: async () => {
-      if (!rec.blob || !id) throw new Error('Nothing recorded yet')
+      if (!data?.nextAttempt || !rec.blob || !id) throw new Error('Nothing recorded yet')
 
       const contentType = rec.blob.type || 'video/webm'
       const ticket = await api.post<{ mediaId: string; uploadUrl: string; headers: Record<string, string> }>(
@@ -80,6 +94,7 @@ export default function RecordPage() {
 
       return api.post<{ id: string }>('/submissions', {
         assignmentId: id,
+        attempt: data.nextAttempt,
         mediaId: ticket.mediaId,
         ...(note.trim() ? { note: note.trim() } : {}),
       })
@@ -87,7 +102,8 @@ export default function RecordPage() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['my-week'] })
       await queryClient.invalidateQueries({ queryKey: ['assignment', id] })
-      navigate('/')
+      await queryClient.invalidateQueries({ queryKey: ['lesson'] })
+      navigate('/assignments')
     },
   })
 
@@ -95,7 +111,7 @@ export default function RecordPage() {
   if (error) return <ErrorNote error={error} />
   if (!data) return null
 
-  const alreadyReviewed = data.mySubmission?.hasFeedback
+  const alreadyReviewed = data.history.some(item => item.feedbackId)
 
   return (
     <div className="stack">
@@ -123,12 +139,29 @@ export default function RecordPage() {
         </div>
       </div>
 
-      {alreadyReviewed && (
-        <Alert tone="info">
-          You already have feedback on this task. Recording again replaces your submission.
-        </Alert>
-      )}
+      <Alert tone="info">{attemptMessage(data)}</Alert>
+      {data.score !== null && <p className="strong">Highest evaluated score: {Math.round(data.score)}%</p>}
+      {data.scoreChange !== null && <p className="small">
+        {data.scoreChange > 0 ? 'Improved' : data.scoreChange < 0 ? 'Declined' : 'No change'}
+        {data.scoreChange !== 0 && ` by ${Math.abs(data.scoreChange).toFixed(1)} percentage points`}
+      </p>}
+      {data.history.map(item => (
+        <Card key={item.id}>
+          <div className="strong">
+            {item.legacyReview ? 'Earlier submission' : item.attempt === 1 ? 'Original submission' : 'Resubmission'}
+          </div>
+          {item.score !== null && <p className="small">Evaluation score: {Math.round(item.score)}%</p>}
+          {item.submittedAt && <p className="small dim">{new Date(item.submittedAt).toLocaleString()}</p>}
+          {item.playbackUrl
+            ? <video className="video-frame" src={item.playbackUrl} controls playsInline preload="metadata" />
+            : <p className="small">Recording unavailable</p>}
+          {item.feedbackId
+            ? <Link className="link-chip" to={`/feedback?item=${item.feedbackId}`}>View mentor feedback</Link>
+            : !item.legacyReview && <p className="small">Awaiting human review</p>}
+        </Card>
+      ))}
 
+      {data.nextAttempt && <>
       {/* --- Camera / preview ------------------------------------------- */}
 
       {rec.state === 'idle' && (
@@ -221,6 +254,7 @@ export default function RecordPage() {
         </>
       )}
 
+      </>}
       <div className="section-title">How you'll be scored</div>
       <Card className="card-tight">
         <div className="row wrap" style={{ gap: '0.35rem' }}>

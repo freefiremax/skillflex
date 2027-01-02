@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import {
+  formatSeatPrice,
+  type STANDARD_SEAT_PRICE,
   LANGUAGE_LABELS,
   MENTOR_HEALTH_LABELS,
   SWITCH_REASON_LABELS,
@@ -23,7 +25,7 @@ interface Report {
     recordingsWatched: number
     recordingsCompleted: number
   }
-  skillAverages: Array<{ key: string; label: string; average: number; sampleSize: number }>
+  skillAverages: Array<{ key: string; label: string; max: number; average: number; sampleSize: number }>
   switchReasons: Array<{ reasonCode: string; count: number }>
   note: string
 }
@@ -40,6 +42,7 @@ interface RosterStudent {
 }
 
 interface SubscriptionInfo {
+  standardPrice?: typeof STANDARD_SEAT_PRICE
   org: { id: string; name: string; slug: string }
   seats: number
   seatsUsed: number
@@ -47,6 +50,7 @@ interface SubscriptionInfo {
 }
 
 interface MentorHealthEntry {
+  accessStatus: 'inactive' | 'unverified' | 'verified'
   mentorId: string
   name: string
   metrics: {
@@ -84,23 +88,24 @@ export default function AdminPage() {
   const { me } = useAuth()
 
   const isPlatform = me?.role === 'platform_admin'
+  const isCollege = me?.role === 'college_admin'
 
   const report = useQuery({
     queryKey: ['org-report'],
     queryFn: () => api.get<Report>('/orgs/report'),
-    enabled: !isPlatform,
+    enabled: isCollege,
   })
 
   const students = useQuery({
     queryKey: ['org-students'],
     queryFn: () => api.get<{ students: RosterStudent[] }>('/orgs/students'),
-    enabled: !isPlatform,
+    enabled: isCollege,
   })
 
   const subscription = useQuery({
     queryKey: ['org-subscription'],
     queryFn: () => api.get<SubscriptionInfo>('/orgs/subscription'),
-    enabled: !isPlatform,
+    enabled: isCollege,
   })
 
   const health = useQuery({
@@ -110,11 +115,13 @@ export default function AdminPage() {
   })
 
   if (isPlatform) {
+    if (health.error) return <ErrorNote error={health.error} />
     const mentors = health.data?.mentors ?? []
+    const verified = mentors.filter(m => m.accessStatus === 'verified')
     const counts = {
-      overloaded: mentors.filter((m) => m.status === 'overloaded').length,
-      watch: mentors.filter((m) => m.status === 'watch').length,
-      healthy: mentors.filter((m) => m.status === 'healthy').length,
+      overloaded: verified.filter((m) => m.status === 'overloaded').length,
+      watch: verified.filter((m) => m.status === 'watch').length,
+      healthy: verified.filter((m) => m.status === 'healthy').length,
     }
     return (
       <div className="stack">
@@ -126,7 +133,7 @@ export default function AdminPage() {
           </p>
         </div>
 
-        <ErrorNote error={health.error} />
+        <p className="small">Load totals include active, verified mentors only.</p>
 
         {health.isLoading ? (
           <Loading rows={3} />
@@ -138,7 +145,7 @@ export default function AdminPage() {
           />
         ) : (
           <>
-            <div className="row" style={{ gap: '0.5rem' }}>
+            <div className="row wrap" style={{ gap: '0.5rem' }}>
               <Card className="card-tight grow">
                 <div className="tiny faint">OVERLOADED</div>
                 <div className="strong mono" style={{ fontSize: '1.25rem' }}>
@@ -160,7 +167,9 @@ export default function AdminPage() {
                 <Card key={m.mentorId} accent={m.status === 'overloaded'}>
                   <div className="row-between">
                     <div className="strong">{m.name}</div>
-                    <Pill tone={STATUS_TONE[m.status]}>{MENTOR_HEALTH_LABELS[m.status]}</Pill>
+                    {m.accessStatus === 'verified'
+                      ? <Pill tone={STATUS_TONE[m.status]}>{MENTOR_HEALTH_LABELS[m.status]}</Pill>
+                      : <Pill tone="warn">{m.accessStatus === 'inactive' ? 'Inactive' : 'Unverified'}</Pill>}
                   </div>
 
                   <div style={{ marginTop: '0.5rem' }}>
@@ -188,7 +197,7 @@ export default function AdminPage() {
                     </div>
                   </div>
 
-                  {m.reasons.length > 0 && (
+                  {m.accessStatus === 'verified' && m.reasons.length > 0 && (
                     <ul className="small" style={{ margin: '0.5rem 0 0', paddingLeft: '1.1rem' }}>
                       {m.reasons.map((reason, i) => (
                         <li key={i}>{reason}</li>
@@ -196,7 +205,7 @@ export default function AdminPage() {
                     </ul>
                   )}
 
-                  {m.status !== 'healthy' && (
+                  {m.accessStatus === 'verified' && m.status !== 'healthy' && (
                     <div className="tiny dim" style={{ marginTop: '0.5rem' }}>
                       {m.recommendation}
                     </div>
@@ -219,6 +228,8 @@ export default function AdminPage() {
     )
   }
 
+  const failure = subscription.error ?? report.error ?? students.error
+  if (failure) return <ErrorNote error={failure} />
   const r = report.data
 
   return (
@@ -245,16 +256,20 @@ export default function AdminPage() {
           <div style={{ marginTop: '0.5rem' }}>
             <Meter value={subscription.data.seatsUsed} max={subscription.data.seats} />
           </div>
+          {subscription.data.standardPrice && (
+            <p className="small">
+              Standard institutional price · <strong>{formatSeatPrice(subscription.data.standardPrice)}</strong>
+              <br />One eligible resubmission and mentor switching are included at no extra charge.
+            </p>
+          )}
         </Card>
       )}
-
-      <ErrorNote error={report.error} />
 
       {report.isLoading ? (
         <Loading rows={3} />
       ) : r ? (
         <>
-          <div className="row" style={{ gap: '0.5rem' }}>
+          <div className="row wrap" style={{ gap: '0.5rem' }}>
             <Card className="card-tight grow">
               <div className="tiny faint">STUDENTS</div>
               <div className="strong mono" style={{ fontSize: '1.25rem' }}>{r.cohortSize}</div>
@@ -315,15 +330,15 @@ export default function AdminPage() {
             <Card>
               <div className="stack">
                 {r.skillAverages.map((s) => (
-                  <div key={s.key}>
+                  <div key={JSON.stringify([s.key, s.max])}>
                     <div className="row-between tiny" style={{ marginBottom: 3 }}>
                       <span className="dim">{s.label}</span>
                       <span className="mono strong">
-                        {s.average}
+                        {s.average} / {s.max}
                         <span className="faint"> (n={s.sampleSize})</span>
                       </span>
                     </div>
-                    <Meter value={s.average} max={5} />
+                    <Meter value={s.average} max={s.max} />
                   </div>
                 ))}
               </div>

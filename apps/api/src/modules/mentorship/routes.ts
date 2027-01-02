@@ -8,24 +8,26 @@ import {
   type Language,
 } from '@skillflex/shared'
 import {
+  HttpError,
   currentMentorId,
   currentStudentId,
   notFound,
   requireRole,
 } from '../../lib/auth.js'
-import { currentMentorFor, searchMentors, switchMentor, verifiedMentor } from './service.js'
+import { currentMentorFor, lockMentor, switchEligibility, searchMentors, switchMentor, verifiedMentor } from './service.js'
 import { mentorHealthFor, mentorHealthReport } from './health.js'
 
 export async function mentorshipRoutes(app: FastifyInstance) {
   /** The student's current mentor. */
   app.get('/me', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
-    const assignment = await currentMentorFor(studentId)
+    const [assignment, eligibility] = await Promise.all([currentMentorFor(studentId), switchEligibility(studentId)])
     if (!assignment?.mentor.isVerified || !assignment.mentor.user.isActive || assignment.mentor.user.role !== 'mentor') {
-      return { mentor: null, since: null }
+      return { ...eligibility, mentor: null, since: null }
     }
 
     return {
+      ...eligibility,
       since: assignment.startedAt,
       mentor: {
         id: assignment.mentor.id,
@@ -94,21 +96,30 @@ export async function mentorshipRoutes(app: FastifyInstance) {
     const mentorId = currentMentorId(request)
     const body = updateMentorProfileSchema.parse(request.body)
 
-    const updated = await prisma.mentorProfile.update({
-      where: { id: mentorId },
-      data: {
-        ...(body.headline !== undefined ? { headline: body.headline } : {}),
-        ...(body.bio !== undefined ? { bio: body.bio } : {}),
-        ...(body.languages ? { languages: body.languages } : {}),
-        ...(body.skills ? { skills: body.skills } : {}),
-        ...(body.maxActiveStudents !== undefined
-          ? { maxActiveStudents: body.maxActiveStudents }
-          : {}),
-        ...(body.isAcceptingStudents !== undefined
-          ? { isAcceptingStudents: body.isAcceptingStudents }
-          : {}),
-      },
-    })
+    const updated = await prisma.$transaction(async (tx) => {
+      await lockMentor(tx, mentorId)
+      if (body.maxActiveStudents !== undefined) {
+        const active = await tx.mentorAssignment.count({ where: { mentorId, endedAt: null } })
+        if (body.maxActiveStudents < active) {
+          throw new HttpError(409, 'Capacity cannot be lower than your current student count.', 'CAPACITY_TOO_LOW')
+        }
+      }
+      return tx.mentorProfile.update({
+        where: { id: mentorId },
+        data: {
+          ...(body.headline !== undefined ? { headline: body.headline } : {}),
+          ...(body.bio !== undefined ? { bio: body.bio } : {}),
+          ...(body.languages ? { languages: body.languages } : {}),
+          ...(body.skills ? { skills: body.skills } : {}),
+          ...(body.maxActiveStudents !== undefined
+            ? { maxActiveStudents: body.maxActiveStudents }
+            : {}),
+          ...(body.isAcceptingStudents !== undefined
+            ? { isAcceptingStudents: body.isAcceptingStudents }
+            : {}),
+        },
+      })
+    }, { isolationLevel: 'ReadCommitted' })
 
     return { ok: true, id: updated.id }
   })
@@ -118,7 +129,10 @@ export async function mentorshipRoutes(app: FastifyInstance) {
     const mentorId = currentMentorId(request)
     const assignments = await prisma.mentorAssignment.findMany({
       where: { mentorId, endedAt: null },
-      include: { student: { include: { user: { select: { name: true } }, cohort: true } } },
+      include: { student: { include: {
+        user: { select: { name: true, memberships: { where: { role: 'student' }, select: { orgId: true } } } },
+        cohort: { select: { orgId: true, name: true } },
+      } } },
       orderBy: { startedAt: 'desc' },
     })
 
@@ -126,7 +140,9 @@ export async function mentorshipRoutes(app: FastifyInstance) {
       students: assignments.map((a) => ({
         studentId: a.student.id,
         name: a.student.user.name,
-        cohort: a.student.cohort?.name ?? null,
+        cohort: a.student.user.memberships.length === 1 &&
+          a.student.cohort?.orgId === a.student.user.memberships[0]?.orgId
+          ? a.student.cohort?.name ?? null : null,
         languages: readList(a.student.preferredLanguages) as Language[],
         since: a.startedAt,
       })),

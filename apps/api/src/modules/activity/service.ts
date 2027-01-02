@@ -12,7 +12,7 @@ import {
 } from '@skillflex/shared'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/auth.js'
 import { env } from '../../lib/env.js'
-import { orgIdsForUser } from '../live/service.js'
+import { joinability, lockAttendanceRegistration, lockClass, orgIdsForUser, visibilityFilter } from '../live/service.js'
 import {
   computeExpectedSlots,
   computeFirstEligibleSlot,
@@ -27,6 +27,15 @@ export interface ActivityServiceDeps {
   phaseSecret?: string
   trackingEnabled?: boolean
   allowedCohortIds?: string[] | null
+}
+
+// Abandoned classes retain the existing attendance hard-close buffer.
+export const LIVE_ACTIVITY_HARD_CLOSE_MINUTES = 60
+
+export function liveActivityEnd(cls: { endedAt: Date | null; scheduledAt: Date; durationMinutes: number }) {
+  return cls.endedAt ?? new Date(
+    cls.scheduledAt.getTime() + (cls.durationMinutes + LIVE_ACTIVITY_HARD_CLOSE_MINUTES) * 60_000,
+  )
 }
 
 function resolveTiming(deps?: ActivityServiceDeps): ActivityTimingConfig {
@@ -137,44 +146,37 @@ export async function openOrResumeActivitySession(
   assertActivityEnabled(student.cohortId ?? null, deps)
 
   if (input.classId) {
-    const orgIds = await orgIdsForUser(userId)
-    const cls = await prisma.liveClass.findFirst({
-      where: {
-        id: input.classId,
-        OR: [{ orgId: null }, { orgId: { in: orgIds } }],
-      },
-    })
-    if (!cls) throw notFound('Class not found')
+    const classId = input.classId
+    return prisma.$transaction(async (tx) => {
+      await lockClass(tx, classId)
+      const orgIds = await orgIdsForUser(userId, tx)
+      const cls = await tx.liveClass.findFirst({ where: { id: classId, ...visibilityFilter(orgIds) } })
+      if (!cls) throw notFound('Class not found')
 
-    const registration = await prisma.liveClassRegistration.findUnique({
-      where: { classId_studentId: { classId: cls.id, studentId } },
-    })
-    if (!registration) throw forbidden('Register for this class first')
+      const registration = await tx.liveClassRegistration.findUnique({
+        where: { classId_studentId: { classId, studentId } },
+      })
+      if (!registration) throw forbidden('Register for this class first')
 
-    const effectiveStatus = effectiveLiveClassStatus(cls)
-    if (effectiveStatus !== 'live') {
-      throw conflict('Class is not currently live', 'CLASS_NOT_LIVE')
-    }
+      if (cls.joinUrl) throw conflict('Activity tracking is only available for in-app classes', 'EXTERNAL_CLASS')
+      if (!joinability(cls).canJoin) throw conflict('Class is not currently live', 'CLASS_NOT_LIVE')
 
-    const existing = await prisma.learningActivitySession.findUnique({
-      where: { studentId_classId: { studentId, classId: cls.id } },
-    })
-    if (existing) {
-      return formatSessionSchedule(existing, now, timing)
-    }
+      const existing = await tx.learningActivitySession.findUnique({
+        where: { studentId_classId: { studentId, classId } },
+      })
+      if (existing) return formatSessionSchedule(existing, now, timing)
 
-    const anchorAt = cls.startedAt ?? cls.scheduledAt
-    const phaseSeconds = derivePhaseSeconds(
-      `${studentId}:class:${cls.id}:${anchorAt.toISOString()}`,
-      timing.intervalSeconds,
-      phaseSecret,
-    )
+      const anchorAt = cls.startedAt ?? cls.scheduledAt
+      const phaseSeconds = derivePhaseSeconds(
+        `${studentId}:class:${classId}:${anchorAt.toISOString()}`,
+        timing.intervalSeconds,
+        phaseSecret,
+      )
 
-    try {
-      const created = await prisma.learningActivitySession.create({
+      const created = await tx.learningActivitySession.create({
         data: {
           studentId,
-          classId: cls.id,
+          classId,
           orgId: cls.orgId ?? student.cohort?.orgId ?? null,
           policyVersion: ACTIVITY_POLICY_VERSION,
           phaseSeconds,
@@ -185,15 +187,7 @@ export async function openOrResumeActivitySession(
         },
       })
       return formatSessionSchedule(created, now, timing)
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
-        const winner = await prisma.learningActivitySession.findUnique({
-          where: { studentId_classId: { studentId, classId: cls.id } },
-        })
-        if (winner) return formatSessionSchedule(winner, now, timing)
-      }
-      throw err
-    }
+    })
   }
 
   // Lesson context
@@ -292,33 +286,41 @@ export async function submitActivityCheckpoints(
     const session = rows[0]
     if (!session) throw notFound('Activity session not found')
     if (session.studentId !== studentId) throw forbidden('Not your activity session')
+    const student = await tx.studentProfile.findUniqueOrThrow({
+      where: { id: studentId },
+      select: { cohortId: true, userId: true },
+    })
+    assertActivityEnabled(student.cohortId, deps)
 
     let effectiveEndAt = session.effectiveEndAt ? new Date(session.effectiveEndAt) : null
     let sessionState = session.state
 
     if (session.classId) {
-      const cls = await tx.liveClass.findUnique({
-        where: { id: session.classId },
-        select: { status: true, endedAt: true },
+      const orgIds = await orgIdsForUser(student.userId, tx)
+      const cls = await tx.liveClass.findFirst({
+        where: { id: session.classId, ...visibilityFilter(orgIds) },
+        select: { status: true, endedAt: true, scheduledAt: true, durationMinutes: true, joinUrl: true },
       })
-      if (cls?.status === 'cancelled' && sessionState !== 'cancelled') {
+      if (!cls) throw notFound('Class not found')
+      if (cls.joinUrl) throw conflict('Activity tracking is only available for in-app classes', 'EXTERNAL_CLASS')
+
+      if (cls.status === 'cancelled') {
+        // Reject new samples while the finalizer records cancellation and its summary.
         sessionState = 'cancelled'
-        effectiveEndAt = effectiveEndAt ?? now
-        await tx.learningActivitySession.update({
-          where: { id: session.id },
-          data: { state: 'cancelled', effectiveEndAt },
-        })
-      } else if (cls?.endedAt && !effectiveEndAt) {
-        effectiveEndAt = cls.endedAt
-        await tx.learningActivitySession.update({
-          where: { id: session.id },
-          data: {
-            effectiveEndAt,
-            finalizeAfter: new Date(
-              cls.endedAt.getTime() + timing.receiptGraceSeconds * 1000,
-            ),
-          },
-        })
+      } else if (!effectiveEndAt && (sessionState === 'open' || sessionState === 'finalizing')) {
+        const end = liveActivityEnd(cls)
+        if (cls.endedAt || now >= end) {
+          effectiveEndAt = end
+          sessionState = 'finalizing'
+          await tx.learningActivitySession.update({
+            where: { id: session.id },
+            data: {
+              state: sessionState,
+              effectiveEndAt,
+              finalizeAfter: new Date(end.getTime() + timing.receiptGraceSeconds * 1000),
+            },
+          })
+        }
       }
     } else if (session.lessonId) {
       const hardCap = new Date(
@@ -578,6 +580,10 @@ export async function finalizeActivitySessionById(
     `
     const session = rows[0]
     if (!session) return null
+    if ((session.state === 'finalized' || session.state === 'cancelled') &&
+      await tx.attendanceSummary.findUnique({ where: { sessionId }, select: { sessionId: true } })) {
+      return null
+    }
 
     let effectiveEndAt = session.effectiveEndAt ? new Date(session.effectiveEndAt) : null
     let coverageReason = 'ok'
@@ -592,14 +598,9 @@ export async function finalizeActivitySessionById(
         nextState = 'cancelled'
         coverageReason = 'cancelled'
         effectiveEndAt = effectiveEndAt ?? now
-      } else if (cls.endedAt) {
-        effectiveEndAt = effectiveEndAt ?? cls.endedAt
       } else {
-        // Hard close for live class if never explicitly ended: scheduledAt + duration + 1h
-        const hardClose = new Date(
-          cls.scheduledAt.getTime() + (cls.durationMinutes + 60) * 60_000,
-        )
-        effectiveEndAt = effectiveEndAt ?? (now.getTime() >= hardClose.getTime() ? hardClose : now)
+        effectiveEndAt = effectiveEndAt ?? liveActivityEnd(cls)
+        if (now.getTime() < effectiveEndAt.getTime() + timing.receiptGraceSeconds * 1000) return null
       }
     } else if (session.lessonId) {
       if (!effectiveEndAt) {
@@ -717,7 +718,7 @@ async function syncAutomaticClassAttendance(
     where: { classId_studentId: { classId, studentId } },
     select: { id: true },
   })
-  if (!reg) return
+  if (!reg || !(await lockAttendanceRegistration(tx, reg.id, classId))) return
 
   const existing = await tx.attendanceDecision.findUnique({
     where: { registrationId: reg.id },

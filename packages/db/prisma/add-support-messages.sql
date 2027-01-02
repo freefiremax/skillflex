@@ -9,9 +9,7 @@
 --
 -- Safe to re-run: every statement is guarded.
 --
--- Until this runs, POST /api/support/chat still answers — the route catches
--- P2021 (relation does not exist) and serves the reply without persisting it, so
--- the page works and only the history is empty. Running this turns the history on.
+-- Run add-support-idempotency.sql next. The API requires durable storage.
 
 CREATE TABLE IF NOT EXISTS "support_messages" (
     "id" TEXT NOT NULL,

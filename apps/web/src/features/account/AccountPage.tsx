@@ -153,7 +153,7 @@ export default function AccountPage() {
               height: '62px',
               borderRadius: '20px',
               background: 'linear-gradient(145deg, #ede5fc, #d5c4f5)',
-              border: '1px solid var(--border)',
+              border: '1px solid var(--line)',
               display: 'grid',
               placeItems: 'center',
               fontSize: '28px',
@@ -189,7 +189,7 @@ export default function AccountPage() {
             style={{
               marginTop: '14px',
               paddingTop: '12px',
-              borderTop: '1px solid var(--border)',
+              borderTop: '1px solid var(--line)',
               color: 'var(--master-muted)',
               fontSize: '14px',
             }}
@@ -253,7 +253,7 @@ export default function AccountPage() {
                     style={{
                       whiteSpace: 'nowrap',
                       background: granted ? 'linear-gradient(145deg, #ede5fc, #ded0f7)' : '#fff',
-                      border: `1px solid ${granted ? 'var(--border)' : 'var(--border)'}`,
+                      border: '1px solid var(--line)',
                       borderRadius: '16px',
                       padding: '6px 12px',
                       color: granted ? 'var(--brand-deep)' : '#59616c',

@@ -22,7 +22,12 @@ a student can reach mentors beyond their own campus, and a mentor pool locked to
 one college is just that college's existing training cell with extra steps.
 
 `Subscription` is the B2B2C hinge: the college pays, the student pays nothing,
-and `seatsUsed` is counted from `OrgMembership`, not from activity.
+and `seatsUsed` counts student memberships. The standard institutional rate is
+₹4,000 per student per semester (400,000 paise). `STANDARD_SEAT_PRICE` in
+`packages/shared/src/pricing.ts` supplies the API and synthetic seed. The
+database default mirrors it for new rows. `recordedPricePerSeatPaise` is the
+stored amount or null. Historical periods cannot be inferred from this field.
+Switches and one eligible resubmission do not change the subscription.
 
 ## People
 

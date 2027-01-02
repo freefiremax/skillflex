@@ -32,6 +32,7 @@ async function metricsFor(mentorId: string, maxActiveStudents: number): Promise<
   const now = Date.now()
   const windowStart = new Date(now - REVIEW_WINDOW_DAYS * 24 * HOUR_MS)
   const pendingWhere = {
+    legacyReview: false,
     status: { in: ['submitted', 'in_review'] },
     feedback: null,
     student: { mentorAssignments: { some: { mentorId, endedAt: null } } },
@@ -97,15 +98,17 @@ export async function mentorHealthFor(mentorId: string): Promise<MentorHealthEnt
  * small batch of counts per mentor — fine at the mentor counts this platform
  * has; revisit with a grouped query if the pool grows large.
  */
-export async function mentorHealthReport(): Promise<MentorHealthEntry[]> {
+export async function mentorHealthReport() {
   const mentors = await prisma.mentorProfile.findMany({
-    select: { id: true, maxActiveStudents: true, user: { select: { name: true } } },
+    select: { id: true, maxActiveStudents: true, isVerified: true, user: { select: { name: true, role: true, isActive: true } } },
   })
 
   const entries = await Promise.all(
     mentors.map(async (m) => {
       const metrics = await metricsFor(m.id, m.maxActiveStudents)
-      return { mentorId: m.id, name: m.user.name, metrics, ...assessMentorHealth(metrics) }
+      const accessStatus = !m.user.isActive || m.user.role !== 'mentor' ? 'inactive'
+        : m.isVerified ? 'verified' : 'unverified'
+      return { mentorId: m.id, accessStatus, name: m.user.name, metrics, ...assessMentorHealth(metrics) }
     }),
   )
 

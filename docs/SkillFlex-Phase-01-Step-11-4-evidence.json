@@ -1,0 +1,123 @@
+{
+  "phase": "01",
+  "step": "11.4",
+  "phase_status": "PARTIAL",
+  "checked_on_utc": "2026-12-31",
+  "staging": {
+    "ref": "sjfhiemzegdrvgnpxefk",
+    "observed_name": "kachra",
+    "planned_display_name": "skillflex-p01-staging",
+    "provider": "Supabase",
+    "plan": "free",
+    "region": "ap-south-1",
+    "postgresql": "17.11",
+    "endpoints_match_step_11_3": true,
+    "public_relations": 0,
+    "public_functions": 0,
+    "public_realtime_tables": 0,
+    "app_policies": 0,
+    "app_private_schemas": 0,
+    "planned_roles": 0,
+    "public_default_acl_records": 6,
+    "auth_users": 0,
+    "storage_buckets": 0,
+    "ledger": [
+      "20261231054043_retire_kachra_obsolete_application_tables"
+    ]
+  },
+  "hosted_connectivity": {
+    "connector_role": "postgres",
+    "connector_role_bypasses_rls": true,
+    "connector_tls": "TLSv1.3",
+    "connector_reported_max_connections": 60,
+    "connector_statement_timeout": "2min",
+    "connector_lock_timeout": "0",
+    "connector_idle_in_transaction_session_timeout": "0",
+    "bounded_read_only_timeout": {
+      "configured_ms": 150,
+      "sqlstate": "57014"
+    },
+    "direct_tls_probe": "network unreachable before PostgreSQL handshake",
+    "supavisor_session_login": "blocked",
+    "hosted_prisma": "blocked",
+    "scoped_staging_secret_names_present": [],
+    "hosted_writes": 0,
+    "hosted_workflow_tests_executed": 0,
+    "hosted_permission_tests_executed": 0,
+    "initialized_hosted_backup": "blocked",
+    "production_accessed": false
+  },
+  "session_pooler_retry": {
+    "date_utc": "2026-12-31",
+    "management_reference_confirmed": "sjfhiemzegdrvgnpxefk",
+    "management_display_name": "kachra",
+    "runtime_staging_database_url_available": false,
+    "matching_environment_binding_observed": false,
+    "setup_only_availability": "unknown",
+    "host": "aws-0-ap-south-1.pooler.supabase.com",
+    "port": 5432,
+    "tcp_result": "connection refused before TLS on initial probe and retry",
+    "certificate_and_hostname_validation": "blocked",
+    "authentication": "not attempted",
+    "pooler_project_identity": "unverified",
+    "staging_credential_replacement": "required",
+    "login_separation": "unverified",
+    "hosted_writes": 0,
+    "production_accessed": false
+  },
+  "local": {
+    "prisma": "6.19.3",
+    "legacy_git_baseline": "26a713578c12f9b8df8d2372624af7989b90f674",
+    "isolated_regression_postgres": "19.0",
+    "tests": {
+      "security_and_activity": 30,
+      "restricted_business_boundary": 1,
+      "legacy_migration": 1,
+      "sessions_and_audit": 21,
+      "passed": 53,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "security_final_node_process_exit": 0,
+      "security_final_reporter": "TAP"
+    },
+    "initial_security_run": {
+      "passed": 27,
+      "cancelled": 3,
+      "reason": "test-only JWT_SECRET missing"
+    },
+    "typecheck": {
+      "status": "passed",
+      "workspaces": 4
+    },
+    "production_build": "passed",
+    "audit": {
+      "full_high": 3,
+      "production_total": 0,
+      "development_packages": [
+        "wrangler",
+        "miniflare",
+        "ws"
+      ],
+      "installed_ws": "8.23.1",
+      "fix_available_reported_by_npm_audit": false
+    },
+    "postgresql_17_recovery": {
+      "source_version": "17.12",
+      "destination": "independent network-disabled PostgreSQL 17.12 container",
+      "mode": "local synthetic logical recovery",
+      "archive_sha256": "49c85cb948899d341a8a09c3588c34a524f80273a9186da0598d55607df26688",
+      "public_tables": 32,
+      "live_sessions": 1,
+      "audit_events": 4,
+      "revocation_events": 1,
+      "exact_data_comparison": true,
+      "schema_comparison": "matched after normalizing archive nonce and equivalent OR parentheses in two trigger predicates",
+      "restored_invalidation_and_audit_rollback": "passed",
+      "temporary_archive_and_containers_removed": true
+    },
+    "intermediate_security_rerun": "30 passing assertions and no failed or canceled tests in the reporter, but the run wrapper exited nonzero. Fresh private-cluster confirmation with the TAP reporter returned Node test exit 0."
+  },
+  "cumulative_patch_sha256": "b474056616a24ee94b568e35ec4eb1b0158e8fcf59c117d61fa72f8bf156bdd1",
+  "step_11_5_started": false
+}

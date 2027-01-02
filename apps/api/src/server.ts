@@ -26,7 +26,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 try {
   await app.listen({ port: env.PORT, host: '0.0.0.0' })
   app.log.info(`SkillFlex API on http://localhost:${env.PORT}  (media: ${env.MEDIA_PROVIDER})`)
-} catch (err) {
-  app.log.error({ err }, 'failed to start')
+} catch {
+  app.log.error({}, 'failed to start')
   process.exit(1)
 }

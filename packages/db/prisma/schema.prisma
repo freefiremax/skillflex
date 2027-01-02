@@ -81,7 +81,9 @@ model Subscription {
   orgId        String
   seats        Int
   status       String    @default("trial") // trial | active | past_due | cancelled
-  pricePerSeat Int? // paise, per student per year
+  // Database supplies STANDARD_SEAT_PRICE in paise per student per semester.
+  // Legacy amounts and unknown prices retain their original contract terms.
+  pricePerSeat Int? @default(dbgenerated("400000"))
   startsAt     DateTime  @default(now())
   endsAt       DateTime?
 
@@ -264,6 +266,8 @@ model Assignment {
 }
 
 model Submission {
+  attempt Int @default(1)
+  legacyReview Boolean @default(dbgenerated("false"))
   id           String    @id @default(cuid())
   assignmentId String
   studentId    String
@@ -279,7 +283,7 @@ model Submission {
   media      MediaAsset?    @relation(fields: [mediaId], references: [id], onDelete: SetNull)
   feedback   Feedback?
 
-  @@unique([assignmentId, studentId])
+  @@unique([assignmentId, studentId, attempt])
   @@index([studentId])
   @@index([status])
   @@map("submissions")
@@ -634,6 +638,7 @@ model BattleAttempt {
 /// Stored so a human can pick up a thread the bot could not close — support logs
 /// are the product's bug report inbox.
 model SupportMessage {
+  requestId String? @db.Uuid
   id        String   @id @default(cuid())
   userId    String
   /// user | bot
@@ -644,6 +649,7 @@ model SupportMessage {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+  @@unique([userId, sender, requestId])
   @@map("support_messages")
 }
 

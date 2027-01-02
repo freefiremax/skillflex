@@ -106,6 +106,7 @@ class LocalMediaProvider implements MediaProvider {
     file.once('open', () => { created = true })
     try {
       await pipeline(stream, file)
+      if (!file.bytesWritten) throw new HttpError(400, 'Empty upload')
       if ((stream as Readable & { truncated?: boolean }).truncated) {
         throw new HttpError(400, 'Upload too large')
       }
@@ -116,6 +117,7 @@ class LocalMediaProvider implements MediaProvider {
     return {
       externalId: mediaId,
       localPath: filePath,
+      sizeBytes: file.bytesWritten,
     }
   }
 
@@ -381,14 +383,18 @@ export function expired(media: MediaAsset) {
   return !!media.deletedAt || !!(media.retentionUntil && media.retentionUntil.getTime() <= Date.now())
 }
 
-export async function playableUrl(media: MediaAsset): Promise<string | null> {
-  if (expired(media) || media.status !== 'ready' || !media.externalId || !validObject(media)) return null
-  if (media.provider === 'local' && !validLocalPath(media)) return null
+export function playbackTtl(media: MediaAsset): number {
+  if (expired(media) || media.status !== 'ready' || !media.externalId || !validObject(media)) return 0
+  if (media.provider === 'local' && !validLocalPath(media)) return 0
   const limit = media.kind === 'submission_video' ? 300 : 3600
-  const ttl = media.retentionUntil
+  return media.retentionUntil
     ? Math.min(limit, Math.floor((media.retentionUntil.getTime() - Date.now()) / 1000))
     : limit
-  return ttl > 0 ? mediaProvider.signedPlaybackUrl(media.externalId, ttl) : null
+}
+
+export async function playableUrl(media: MediaAsset): Promise<string | null> {
+  const ttl = playbackTtl(media)
+  return ttl > 0 && media.externalId ? mediaProvider.signedPlaybackUrl(media.externalId, ttl) : null
 }
 
 function build(): MediaProvider {

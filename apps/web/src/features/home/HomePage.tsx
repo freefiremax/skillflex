@@ -1,3 +1,4 @@
+import { useMyMentor } from '../mentorship/useMyMentor'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
@@ -100,18 +101,7 @@ export default function HomePage() {
     queryFn: () => api.get<{ assignments: WeekAssignment[] }>('/curriculum/my-week'),
   })
 
-  const myMentor = useQuery({
-    queryKey: ['my-mentor'],
-    queryFn: () =>
-      api.get<{
-        since: string | null
-        mentor: {
-          id: string
-          name: string
-          headline: string | null
-        } | null
-      }>('/mentorship/me'),
-  })
+  const myMentor = useMyMentor()
 
   const all = week.data?.assignments ?? []
   const pending = all.filter((a) => a.status === 'not_started').length
@@ -166,6 +156,7 @@ export default function HomePage() {
                   </div>
                   <div className="home-switch-mentor-desc">
                     {t('home.switch_mentor_desc')}
+                    {myMentor.data?.nextSwitchAt && <><br />{t('home.next_switch')} {new Date(myMentor.data.nextSwitchAt).toLocaleString()}</>}
                   </div>
                 </div>
 

@@ -1319,7 +1319,7 @@ a.pill:hover {
   padding: 0.75rem 1rem;
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--line);
   border-left: 4px solid var(--accent);
   color: var(--accent);
   box-shadow: var(--shadow-sunken);
@@ -1346,9 +1346,9 @@ a.pill:hover {
   align-items: baseline;
   gap: 0.05rem;
   padding: 1.25rem 0.85rem 1rem;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--surface-sunken);
-  border: 1px solid var(--border-soft);
+  border: 1px solid var(--line);
   box-shadow: var(--shadow-sunken);
   font-size: clamp(1.5rem, 8vw, 2.2rem);
   font-weight: 800;
@@ -1538,8 +1538,8 @@ a.pill:hover {
   gap: 0.2rem;
   padding: 0.75rem 0.4rem;
   border-radius: var(--radius-sm);
-  background: var(--surface-1);
-  border: 1px solid var(--border);
+  background: var(--surface);
+  border: 1px solid var(--line);
   box-shadow: var(--shadow);
   text-align: center;
 }
@@ -3790,3 +3790,54 @@ a.pill:hover {
   margin: 0 auto 18px;
 }
 
+
+/* Keep account, language and exit controls reachable on narrow review screens. */
+@media (max-width: 480px) {
+  .topbar { flex-wrap: wrap; }
+  .topbar > .row { flex-basis: 100%; justify-content: space-between; flex-wrap: wrap; }
+}
+
+.lesson-language {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+}
+.lesson-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--master-green-dark);
+  font-size: 14px;
+  font-weight: 700;
+}
+.lesson-actions .master-play-btn {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+  text-decoration: none;
+  color: white;
+}
+.lesson-playback {
+  display: inline-block;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: white;
+  color: var(--master-green-dark);
+}
+.lesson-language:focus-visible,
+.lesson-actions .master-play-btn:focus-visible {
+  outline: 3px solid var(--master-green-dark);
+  outline-offset: 4px;
+}
+
+.mentor-review-item {
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+}
+
+@media (max-width: 700px) {
+  .mentor-review-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

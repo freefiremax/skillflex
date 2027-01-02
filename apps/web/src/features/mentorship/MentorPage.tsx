@@ -1,20 +1,9 @@
+import { useMyMentor, switchMessage } from './useMyMentor'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { LANGUAGE_LABELS, SKILL_LABELS, type Language } from '@skillflex/shared'
 import { api } from '../../lib/api'
 import { Card, Empty, ErrorNote, Loading, Pill, formatDate } from '../../components/ui'
-
-interface MyMentor {
-  since: string | null
-  mentor: {
-    id: string
-    name: string
-    headline: string | null
-    bio: string | null
-    languages: Language[]
-    skills: string[]
-  } | null
-}
 
 interface SwitchEvent {
   id: string
@@ -29,13 +18,12 @@ interface SwitchEvent {
 export default function MentorPage() {
   const navigate = useNavigate()
 
-  const mine = useQuery({
-    queryKey: ['my-mentor'],
-    queryFn: () => api.get<MyMentor>('/mentorship/me'),
-  })
+  const mine = useMyMentor()
 
   const history = useQuery({
     queryKey: ['switch-history'],
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     queryFn: () => api.get<{ events: SwitchEvent[] }>('/mentorship/history'),
   })
 
@@ -83,7 +71,7 @@ export default function MentorPage() {
             Your 1-on-1 Mentor
           </h1>
           <p style={{ fontSize: '16px', lineHeight: 1.5, color: 'rgba(255, 255, 255, 0.88)', margin: 0 }}>
-            Every video task you record is reviewed by a real human mentor. You have complete freedom to switch mentors across our nationwide network anytime at zero extra cost.
+            Every video task you record is reviewed by a real human mentor. You can switch across institutions at no extra cost.
           </p>
         </div>
 
@@ -118,11 +106,11 @@ export default function MentorPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
               <span style={{ fontSize: '22px' }}>🔄</span>
               <h2 style={{ fontSize: '20px', fontWeight: 850, margin: 0, color: 'var(--master-ink)' }}>
-                Not the right fit? Switch your mentor anytime
+                Looking for a different mentor?
               </h2>
             </div>
             <p style={{ fontSize: '15px', color: 'var(--master-muted)', margin: 0, maxWidth: '600px' }}>
-              Different learners need different teaching styles, languages, and feedback approaches. Finding the mentor you click with is essential.
+              {switchMessage(mine.data)}
             </p>
           </div>
 
@@ -139,7 +127,7 @@ export default function MentorPage() {
             }}
             onClick={() => navigate('/mentor/browse')}
           >
-            🔄 Browse Mentors & Switch Now →
+            🔄 Browse Mentors →
           </button>
         </div>
 
@@ -149,7 +137,7 @@ export default function MentorPage() {
             <span style={{ fontSize: '20px' }}>🪙</span>
             <div>
               <strong style={{ display: 'block', fontSize: '13px', color: 'var(--master-ink)' }}>Always ₹0 Free</strong>
-              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>Unlimited switching included with your account.</span>
+              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>Automatic matching starts no cooldown.</span>
             </div>
           </div>
 
@@ -157,7 +145,7 @@ export default function MentorPage() {
             <span style={{ fontSize: '20px' }}>📁</span>
             <div>
               <strong style={{ display: 'block', fontSize: '13px', color: 'var(--master-ink)' }}>100% History Kept</strong>
-              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>All your videos, rubrics & notes stay forever.</span>
+              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>Switching keeps your feedback and scores.</span>
             </div>
           </div>
 
@@ -165,7 +153,7 @@ export default function MentorPage() {
             <span style={{ fontSize: '20px' }}>🤝</span>
             <div>
               <strong style={{ display: 'block', fontSize: '13px', color: 'var(--master-ink)' }}>Zero Disruption</strong>
-              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>Your new mentor sees past notes so you don't start over.</span>
+              <span style={{ fontSize: '12px', color: 'var(--master-muted)' }}>Your new mentor reviews pending work.</span>
             </div>
           </div>
 

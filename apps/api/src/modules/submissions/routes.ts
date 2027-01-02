@@ -1,28 +1,18 @@
+import { publishedAssignment } from '../curriculum/visibility.js'
+import { lifecycle, uniqueConflict } from './lifecycle.js'
 import type { FastifyInstance } from 'fastify'
 import { prisma, readObjectList } from '@skillflex/db'
 import { createSubmissionSchema, type RubricCriterion } from '@skillflex/shared'
-import { badRequest, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
+import { badRequest, conflict, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
 import { currentMentorFor } from '../mentorship/service.js'
 import { expired } from '../../lib/media.js'
 import { submissionPlayback } from '../media/access.js'
 
-/**
- * Submissions: the student records a video against an assignment and submits it.
- * A submission is unique per (assignment, student) — resubmitting reopens the
- * same row rather than piling up drafts, which keeps the mentor's queue sane.
- */
 export async function submissionRoutes(app: FastifyInstance) {
-  /**
-   * Create or update this student's submission for an assignment, then mark it
-   * submitted. The media must be uploaded (status ready) and owned by the
-   * student before it can be attached.
-   */
+  // The request names the intended attempt so a delayed retry cannot consume a resubmission.
   app.post('/', { preHandler: requireRole('student') }, async (request, reply) => {
     const studentId = currentStudentId(request)
     const body = createSubmissionSchema.parse(request.body)
-
-    const assignment = await prisma.assignment.findUnique({ where: { id: body.assignmentId } })
-    if (!assignment) throw notFound('Assignment not found')
 
     const media = await prisma.mediaAsset.findUnique({ where: { id: body.mediaId } })
     if (!media || expired(media) || media.kind !== 'submission_video' || media.ownerUserId !== currentUser(request).sub) {
@@ -32,27 +22,34 @@ export async function submissionRoutes(app: FastifyInstance) {
       throw badRequest('Your video is still processing — try again in a moment', 'MEDIA_NOT_READY')
     }
 
-    const submission = await prisma.submission.upsert({
-      where: {
-        assignmentId_studentId: { assignmentId: body.assignmentId, studentId },
-      },
-      create: {
-        assignmentId: body.assignmentId,
-        studentId,
-        mediaId: body.mediaId,
-        note: body.note ?? null,
-        status: 'submitted',
-        submittedAt: new Date(),
-      },
-      update: {
-        mediaId: body.mediaId,
-        note: body.note ?? null,
-        status: 'submitted',
-        submittedAt: new Date(),
-      },
+    const submission = await prisma.$transaction(async tx => {
+      const assignment = await tx.assignment.findUnique({ where: { id: body.assignmentId, ...publishedAssignment } })
+      if (!assignment) throw notFound('Assignment not found')
+      const latest = await tx.submission.findFirst({
+        where: { assignmentId: body.assignmentId, studentId },
+        orderBy: { attempt: 'desc' },
+        include: { feedback: { select: { id: true } } },
+      })
+      const { phase, nextAttempt } = lifecycle(latest)
+      if (nextAttempt !== body.attempt) {
+        if (phase === 'first_pending') throw conflict('Wait for your mentor’s feedback.', 'REVIEW_REQUIRED')
+        if (phase === 'legacy_review') throw conflict('Your earlier submission needs review.', 'LEGACY_REVIEW')
+        throw conflict('This attempt is already submitted.', 'ATTEMPT_LIMIT')
+      }
+      if (latest?.mediaId === media.id) throw conflict('Record a new video.', 'MEDIA_REUSED')
+      return tx.submission.create({
+        data: {
+          assignmentId: assignment.id, studentId, mediaId: media.id, attempt: body.attempt,
+          note: body.note ?? null, status: 'submitted', submittedAt: new Date(),
+        },
+      })
+    }).catch(error => {
+      if (uniqueConflict(error)) throw conflict('This attempt is already submitted.', 'ATTEMPT_LIMIT')
+      throw error
     })
 
     return reply.code(201).send({
+      attempt: submission.attempt,
       id: submission.id,
       status: submission.status,
       submittedAt: submission.submittedAt,
@@ -63,7 +60,7 @@ export async function submissionRoutes(app: FastifyInstance) {
   app.get('/mine', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
     const submissions = await prisma.submission.findMany({
-      where: { studentId },
+      where: { studentId, assignment: publishedAssignment },
       include: {
         assignment: { include: { lesson: true } },
         media: true,
@@ -76,6 +73,8 @@ export async function submissionRoutes(app: FastifyInstance) {
       submissions: await Promise.all(
         submissions.map(async (s) => ({
           id: s.id,
+          attempt: s.attempt,
+          legacyReview: s.legacyReview,
           status: s.status,
           submittedAt: s.submittedAt,
           assignment: { id: s.assignment.id, title: s.assignment.title },
@@ -105,6 +104,7 @@ export async function submissionRoutes(app: FastifyInstance) {
         studentId: { in: studentIds },
         status: { in: ['submitted', 'in_review'] },
         feedback: null,
+        legacyReview: false,
       },
       include: {
         assignment: true,
@@ -118,6 +118,8 @@ export async function submissionRoutes(app: FastifyInstance) {
       queue: await Promise.all(
         submissions.map(async (s) => ({
           submissionId: s.id,
+          attempt: s.attempt,
+          legacyReview: s.legacyReview,
           status: s.status,
           submittedAt: s.submittedAt,
           student: s.student.user.name,
@@ -135,7 +137,7 @@ export async function submissionRoutes(app: FastifyInstance) {
   app.get('/:id', { preHandler: requireRole('student', 'mentor') }, async (request) => {
     const { id } = request.params as { id: string }
     const submission = await prisma.submission.findUnique({
-      where: { id },
+      where: { id, ...(request.auth?.role === 'student' ? { assignment: publishedAssignment } : {}) },
       include: {
         assignment: { include: { lesson: true } },
         student: { include: { user: { select: { name: true } } } },
@@ -155,13 +157,15 @@ export async function submissionRoutes(app: FastifyInstance) {
       }
       // Opening it moves it into review so the queue reflects reality.
       if (submission.status === 'submitted') {
-        await prisma.submission.update({ where: { id }, data: { status: 'in_review' } })
+        await prisma.submission.updateMany({ where: { id, status: 'submitted', legacyReview: false }, data: { status: 'in_review' } })
       }
     }
 
     return {
       id: submission.id,
       status: submission.status,
+      attempt: submission.attempt,
+      legacyReview: submission.legacyReview,
       note: submission.note,
       submittedAt: submission.submittedAt,
       student: submission.student.user.name,

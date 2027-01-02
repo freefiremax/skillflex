@@ -7,6 +7,8 @@ import { useAuth } from '../../lib/auth'
 import { Empty, ErrorNote, Loading, formatDate } from '../../components/ui'
 
 interface QueueItem {
+  attempt: number
+  legacyReview: boolean
   submissionId: string
   status: string
   submittedAt: string | null
@@ -253,6 +255,7 @@ export default function MentorQueuePage() {
             alignItems: 'center',
             justifyContent: 'space-between',
             margin: '0 0 16px',
+            flexWrap: 'wrap',
           }}
         >
           <h2 style={{ fontSize: '24px', fontWeight: 800, margin: 0 }}>Pending review</h2>
@@ -287,11 +290,11 @@ export default function MentorQueuePage() {
               return (
                 <article
                   key={item.submissionId}
-                  className="master-card"
+                  className="master-card mentor-review-item"
                   onClick={() => navigate(`/review/${item.submissionId}`)}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '150px 1fr auto',
+                    overflowWrap: 'anywhere',
                     alignItems: 'center',
                     gap: '20px',
                     padding: '18px',
@@ -336,7 +339,7 @@ export default function MentorQueuePage() {
                       {item.student}
                     </h3>
                     <div style={{ fontSize: '17px', color: '#546377', marginBottom: '5px' }}>
-                      {item.assignment}
+                      {item.assignment} · {item.legacyReview ? 'Earlier submission' : item.attempt === 2 ? 'Resubmission' : 'Original submission'}
                     </div>
                     <div style={{ fontSize: '14px', color: '#7a8492' }}>
                       Sent {formatDate(item.submittedAt)}
@@ -407,6 +410,8 @@ export default function MentorQueuePage() {
                   className="master-card"
                   style={{
                     display: 'flex',
+                    flexWrap: 'wrap',
+                    overflowWrap: 'anywhere',
                     alignItems: 'center',
                     gap: '16px',
                     padding: '14px 20px',

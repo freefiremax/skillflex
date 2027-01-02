@@ -40,17 +40,17 @@ The earlier brief accurately describes the core mentoring proposition, but the c
 
 ## Positioning and commercial model
 
-**Switch mentors, not subscriptions.** SkillFlex is sold to colleges as a per-student annual licence; students are the end users and are not charged directly. The buyer is typically the placement, training, or T&P function, while the product is aimed at students in placement-facing years.
+Colleges license SkillFlex at ₹4,000 per student per semester. Students pay nothing directly. The buyer is typically the placement, training, or T&P function, while the product is aimed at students in placement-facing years.
 
 The commercial case is that a college already spends on employability and soft-skills delivery but needs stronger evidence of participation and outcomes. SkillFlex combines practice and human review with organisation-level aggregate reporting, while deliberately withholding student recordings and drill data from the college.
 
-The following items from the master brief are **business hypotheses or proposed commercial terms**, rather than features implemented by the application:
+The licence price is approved. Other commercial estimates remain unverified.
 
-| Topic | Historical brief position | Implementation status |
+| Topic | Commercial terms and assumptions | Implementation status |
 | --- | --- | --- |
-| Licence price | ₹1,500–₹4,000 per student per year | No payments, invoicing, or billing workflow is implemented. |
+| Licence price | ₹4,000 per student per semester | No payments, invoicing, or billing workflow is implemented. |
 | Mentor cost | Approximately ₹530 per student per year, based on a review-time model | A planning assumption; the repository does not measure verified mentor cost. |
-| Gross margin | Approximately 65% at the stated price floor | A pre-pilot model, not an application metric. |
+| Gross margin | No validated margin for semester pricing | A pre-pilot model, not an application metric. |
 | 1:1 sessions | Optional paid mentor sessions | Models exist, but there are no routes or UI flows for 1:1 session booking. |
 | Accreditation value | NAAC/NBA-oriented placement-outcome dashboard | Aggregate organisation reporting is implemented; any accreditation claim must be validated with pilot evidence and applicable requirements. |
 

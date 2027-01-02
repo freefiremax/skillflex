@@ -22,9 +22,10 @@ import { LiveStatusPill, skillLabel, type LiveClassView } from './LiveBits'
 const PROGRESS_INTERVAL_SECONDS = 20
 const RESUME_THRESHOLD_SECONDS = 15
 
-function RecordingPlayer({ cls, onProgress }: { cls: LiveClassView; onProgress: (s: number) => void }) {
+function RecordingPlayer({ cls, onProgress, retry }: { cls: LiveClassView; retry: () => Promise<unknown>; onProgress: (s: number) => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const lastSent = useRef(0)
+  const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState(false)
 
   const resumeFrom = cls.completedAt ? 0 : cls.watchedSeconds
@@ -40,6 +41,16 @@ function RecordingPlayer({ cls, onProgress }: { cls: LiveClassView; onProgress: 
           title="Recording unavailable"
           body="This recording could not be loaded. It may have expired or been removed."
         />
+        <button type="button" className="master-chip" disabled={retrying}
+          onClick={async () => {
+            setRetrying(true)
+            try {
+              await retry()
+              setFailed(false)
+            } finally { setRetrying(false) }
+          }}>
+          {retrying ? 'Checking access…' : 'Retry playback'}
+        </button>
       </div>
     )
   }
@@ -87,10 +98,11 @@ export default function LiveClassPage() {
   const [activeSideTab, setActiveSideTab] = useState<'participants' | 'chat'>('chat')
   const [chatMessages, setChatMessages] = useState<Array<{ sender: string; text: string; time: string }>>([])
   const [inputMsg, setInputMsg] = useState('')
-  const [joinedInApp, setJoinedInApp] = useState(false)
+  const [joinedClass, setJoinedClass] = useState<string>()
+  const joinedInApp = Boolean(id && joinedClass === id)
   const [lastInteractionAt, setLastInteractionAt] = useState(0)
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['live-class', id],
     queryFn: () => api.get<{ class: LiveClassView }>(`/live/classes/${id}`),
     enabled: Boolean(id),
@@ -143,7 +155,7 @@ export default function LiveClassPage() {
       if (res.joinUrl) {
         window.open(res.joinUrl, '_blank', 'noopener,noreferrer')
       } else {
-        setJoinedInApp(true)
+        setJoinedClass(id)
         setLastInteractionAt(Date.now())
       }
       await invalidate()
@@ -307,7 +319,7 @@ export default function LiveClassPage() {
         <div className="master-2col">
           {/* Main Stage */}
           <div>
-            {!cls.joinUrl && joinedInApp ? (
+            {cls.canJoin && !cls.joinUrl && joinedInApp ? (
               <LiveMediaStage
                 classId={cls.id}
                 role="student"
@@ -335,7 +347,7 @@ export default function LiveClassPage() {
                   Hosted by {cls.mentor.name} ·{' '}
                   {cls.joinUrl
                     ? 'External meeting room'
-                    : 'Join the lecture to view the mentor stream and record attendance'}
+                    : 'Join the lecture to view the mentor stream'}
                 </p>
 
                 <ErrorNote error={register.error ?? join.error} />
@@ -432,7 +444,7 @@ export default function LiveClassPage() {
                             height: '38px',
                             borderRadius: '50%',
                             background: 'linear-gradient(145deg, #ede5fc, #ded0f7)',
-                            border: '1px solid var(--border)',
+                            border: '1px solid var(--line)',
                             display: 'grid',
                             placeItems: 'center',
                             fontWeight: 800,
@@ -526,7 +538,7 @@ export default function LiveClassPage() {
         <div>
           {showRecording ? (
             <div style={{ marginBottom: '24px' }}>
-              <RecordingPlayer cls={cls} onProgress={(s) => progress.mutate(s)} />
+              <RecordingPlayer key={cls.id} retry={refetch} cls={cls} onProgress={(s) => progress.mutate(s)} />
 
               <div className="master-card" style={{ marginTop: '16px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: watchedPct > 0 ? '12px' : 0 }}>

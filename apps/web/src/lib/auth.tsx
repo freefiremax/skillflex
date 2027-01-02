@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { Language, Role } from '@skillflex/shared'
+import { SUPPORTED_LANGUAGES, type Language, type Role } from '@skillflex/shared'
 import { api, ApiRequestError, getToken, onUnauthorized, setToken } from './api'
 
 export interface Me {
@@ -49,7 +49,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [authError, setAuthError] = useState<unknown>(null)
   const [language, setLanguageState] = useState<Language>(
-    () => (localStorage.getItem(LANG_KEY) as Language) || 'en',
+    () => {
+      const saved = localStorage.getItem(LANG_KEY)
+      return SUPPORTED_LANGUAGES.find(l => l === saved) ?? 'en'
+    },
   )
 
   async function load() {
@@ -109,10 +112,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(LANG_KEY, l)
     } catch {}
     setLanguageState(l)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = l
-    }
   }
+
+  useEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
 
   const value = useMemo<AuthState>(
     () => ({

@@ -15,7 +15,7 @@ import {
 import { badRequest, conflict, currentMentorId, currentStudentId, currentUser, forbidden, notFound, requireRole } from '../../lib/auth.js'
 import { expired } from '../../lib/media.js'
 import { env } from '../../lib/env.js'
-import { finalizeActivitySessionById } from '../activity/service.js'
+import { finalizeActivitySessionById, liveActivityEnd } from '../activity/service.js'
 
 function isMissingTableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
@@ -28,6 +28,8 @@ function isMissingTableError(err: unknown): boolean {
 }
 import {
   joinability,
+  lockAttendanceRegistration,
+  lockClass,
   orgIdsForUser,
   ownedClass,
   register,
@@ -245,20 +247,24 @@ export async function liveRoutes(app: FastifyInstance) {
   app.delete('/classes/:id/register', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
     const { id } = request.params as { id: string }
+    const orgIds = await orgIdsForUser(currentUser(request).sub)
 
-    const registration = await prisma.liveClassRegistration.findUnique({
-      where: { classId_studentId: { classId: id, studentId } },
-      include: { liveClass: true },
+    await prisma.$transaction(async (tx) => {
+      await lockClass(tx, id)
+      const registration = await tx.liveClassRegistration.findFirst({
+        where: { classId: id, studentId, liveClass: visibilityFilter(orgIds) },
+        include: { liveClass: true },
+      })
+      if (!registration) throw notFound('You are not registered for that class')
+      if (registration.attendedAt) {
+        throw conflict('You already attended this class', 'ALREADY_ATTENDED')
+      }
+      if (effectiveLiveClassStatus(registration.liveClass) !== 'scheduled') {
+        throw conflict('Registration can only be withdrawn before class starts', 'REGISTRATION_CLOSED')
+      }
+
+      await tx.liveClassRegistration.delete({ where: { id: registration.id } })
     })
-    if (!registration) throw notFound('You are not registered for that class')
-    if (registration.attendedAt) {
-      throw conflict('You already attended this class', 'ALREADY_ATTENDED')
-    }
-    if (effectiveLiveClassStatus(registration.liveClass) === 'live') {
-      throw conflict('That class is already under way', 'CLASS_LIVE')
-    }
-
-    await prisma.liveClassRegistration.delete({ where: { id: registration.id } })
     return { ok: true }
   })
 
@@ -273,27 +279,28 @@ export async function liveRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string }
     const orgIds = await orgIdsForUser(user.sub)
 
-    const cls = await prisma.liveClass.findFirst({
-      where: { id, ...visibilityFilter(orgIds) },
-    })
-    if (!cls) throw notFound('Class not found')
+    return prisma.$transaction(async (tx) => {
+      await lockClass(tx, id)
+      const cls = await tx.liveClass.findFirst({ where: { id, ...visibilityFilter(orgIds) } })
+      if (!cls) throw notFound('Class not found')
 
-    const registration = await prisma.liveClassRegistration.findUnique({
-      where: { classId_studentId: { classId: id, studentId } },
-    })
-    if (!registration) throw forbidden('Register for this class first')
-
-    const { canJoin, reason } = joinability(cls)
-    if (!canJoin) throw conflict(reason ?? 'You cannot join this class yet', 'JOIN_CLOSED')
-
-    if (cls.joinUrl && !registration.attendedAt) {
-      await prisma.liveClassRegistration.update({
-        where: { id: registration.id },
-        data: { attendedAt: new Date() },
+      const registration = await tx.liveClassRegistration.findUnique({
+        where: { classId_studentId: { classId: id, studentId } },
       })
-    }
+      if (!registration) throw forbidden('Register for this class first')
 
-    return { joinUrl: cls.joinUrl, isInApp: !cls.joinUrl }
+      const { canJoin, reason } = joinability(cls)
+      if (!canJoin) throw conflict(reason ?? 'You cannot join this class yet', 'JOIN_CLOSED')
+
+      if (cls.joinUrl && !registration.attendedAt) {
+        await tx.liveClassRegistration.update({
+          where: { id: registration.id },
+          data: { attendedAt: new Date() },
+        })
+      }
+
+      return { joinUrl: cls.joinUrl, isInApp: !cls.joinUrl }
+    })
   })
 
   /**
@@ -309,25 +316,11 @@ export async function liveRoutes(app: FastifyInstance) {
     const body = recordingProgressSchema.parse(request.body ?? {})
     const orgIds = await orgIdsForUser(user.sub)
 
-    const cls = await prisma.liveClass.findFirst({
-      where: { id, ...visibilityFilter(orgIds) },
-      include: { recordingMedia: true },
-    })
-    if (!cls) throw notFound('Class not found')
-    if (!cls.recordingPublishedAt) throw badRequest('That class has no recording', 'NO_RECORDING')
-
-    const existing = await prisma.liveClassRegistration.findUnique({
-      where: { classId_studentId: { classId: id, studentId } },
-    })
-    if (!existing) {
-      await prisma.liveClassRegistration.create({ data: { classId: id, studentId } })
-    }
-
     const updated = await saveProgress({
       classId: id,
       studentId,
+      orgIds,
       watchedSeconds: body.watchedSeconds,
-      totalSeconds: cls.recordingMedia?.durationSeconds ?? null,
     })
 
     return {
@@ -514,15 +507,21 @@ export async function liveRoutes(app: FastifyInstance) {
   app.post('/classes/:id/start', { preHandler: requireRole('mentor') }, async (request) => {
     const mentorId = currentMentorId(request)
     const { id } = request.params as { id: string }
-    const cls = await ownedClass(id, mentorId)
+    return prisma.$transaction(async (tx) => {
+      await lockClass(tx, id)
+      const cls = await ownedClass(id, mentorId, tx)
+      const status = effectiveLiveClassStatus(cls)
+      if (status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
+      if (status === 'ended') throw conflict('That class has ended', 'CLASS_ENDED')
 
-    if (cls.status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
-
-    await prisma.liveClass.update({
-      where: { id },
-      data: { status: 'live', startedAt: cls.startedAt ?? new Date() },
+      if (cls.status !== 'live' || !cls.startedAt) {
+        await tx.liveClass.update({
+          where: { id },
+          data: { status: 'live', startedAt: cls.startedAt ?? new Date() },
+        })
+      }
+      return { ok: true, isInApp: !cls.joinUrl }
     })
-    return { ok: true, isInApp: !cls.joinUrl }
   })
 
   /**
@@ -537,13 +536,17 @@ export async function liveRoutes(app: FastifyInstance) {
   app.post('/classes/:id/end', { preHandler: requireRole('mentor') }, async (request) => {
     const mentorId = currentMentorId(request)
     const { id } = request.params as { id: string }
-    const cls = await ownedClass(id, mentorId)
+    await prisma.$transaction(async (tx) => {
+      await lockClass(tx, id)
+      const cls = await ownedClass(id, mentorId, tx)
+      if (cls.status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
 
-    if (cls.status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
-
-    await prisma.liveClass.update({
-      where: { id },
-      data: { status: 'ended', endedAt: cls.endedAt ?? new Date() },
+      if (cls.status !== 'ended' || !cls.endedAt) {
+        await tx.liveClass.update({
+          where: { id },
+          data: { status: 'ended', endedAt: cls.endedAt ?? new Date() },
+        })
+      }
     })
     return { ok: true }
   })
@@ -560,7 +563,7 @@ export async function liveRoutes(app: FastifyInstance) {
     const user = currentUser(request)
     const { id } = request.params as { id: string }
     const body = publishRecordingSchema.parse(request.body)
-    const cls = await ownedClass(id, mentorId)
+    await ownedClass(id, mentorId)
 
     const media = await prisma.mediaAsset.findUnique({ where: { id: body.mediaId } })
     if (!media || expired(media) || media.ownerUserId !== user.sub) throw notFound('Recording not found')
@@ -571,24 +574,28 @@ export async function liveRoutes(app: FastifyInstance) {
       throw badRequest('That upload has not finished yet', 'MEDIA_NOT_READY')
     }
 
-    if (body.durationSeconds && !media.durationSeconds) {
-      await prisma.mediaAsset.update({
-        where: { id: media.id },
-        data: { durationSeconds: body.durationSeconds },
-      })
-    }
+    await prisma.$transaction(async (tx) => {
+      await lockClass(tx, id)
+      const cls = await ownedClass(id, mentorId, tx)
+      if (cls.status === 'cancelled') throw conflict('That class was cancelled', 'CLASS_CANCELLED')
 
-    await prisma.liveClass.update({
-      where: { id },
-      data: {
-        recordingMediaId: media.id,
-        recordingPublishedAt: new Date(),
-        status: 'ended',
-        // Publishing a recording is not when the lecture finished. Keep the real
-        // timestamp if there is one; only fall back to now for a class that was
-        // never explicitly ended.
-        endedAt: cls.endedAt ?? new Date(),
-      },
+      if (body.durationSeconds && !media.durationSeconds) {
+        await tx.mediaAsset.updateMany({
+          where: { id: media.id, durationSeconds: null },
+          data: { durationSeconds: body.durationSeconds },
+        })
+      }
+
+      const now = new Date()
+      await tx.liveClass.update({
+        where: { id },
+        data: {
+          recordingMediaId: media.id,
+          recordingPublishedAt: now,
+          status: 'ended',
+          endedAt: cls.endedAt ?? now,
+        },
+      })
     })
 
     return { ok: true }
@@ -632,10 +639,13 @@ export async function liveRoutes(app: FastifyInstance) {
     const query = mentorAttendanceQuerySchema.parse(request.query ?? {})
     const cls = await ownedClass(id, mentorId)
 
-    // On serverless deploys, auto-finalize ended class sessions once grace passes
-    if (cls.endedAt && Date.now() >= cls.endedAt.getTime() + env.ACTIVITY_RECEIPT_GRACE_SECONDS * 1000) {
+    if (cls.status === 'cancelled' ||
+      Date.now() >= liveActivityEnd(cls).getTime() + env.ACTIVITY_RECEIPT_GRACE_SECONDS * 1000) {
       const unfinalized = await prisma.learningActivitySession.findMany({
-        where: { classId: id, state: { in: ['open', 'finalizing'] } },
+        where: {
+          classId: id,
+          OR: [{ state: { in: ['open', 'finalizing'] } }, { state: 'cancelled', summary: null }],
+        },
         select: { id: true },
         take: 100,
       })
@@ -744,9 +754,7 @@ export async function liveRoutes(app: FastifyInstance) {
       const now = new Date()
 
       const decision = await prisma.$transaction(async (tx) => {
-        const reg = await tx.liveClassRegistration.findFirst({
-          where: { id: registrationId, classId: id },
-        })
+        const reg = await lockAttendanceRegistration(tx, registrationId, id)
         if (!reg) throw notFound('Registration not found for this class')
 
         const existingRows = await tx.$queryRaw<

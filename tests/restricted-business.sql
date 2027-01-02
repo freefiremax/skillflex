@@ -84,13 +84,13 @@ GRANT INSERT ("id", "lessonId", "title", "brief", "rubric", "maxDurationSeconds"
 DROP POLICY IF EXISTS sf9_insert ON public.assignments;
 CREATE POLICY sf9_insert ON public.assignments FOR INSERT TO sf9 WITH CHECK (true);
 
-GRANT SELECT ("id", "assignmentId", "studentId", "mediaId", "status", "note", "submittedAt", "createdAt", "updatedAt") ON public.submissions TO sf9;
+GRANT SELECT ("attempt", "legacyReview", "id", "assignmentId", "studentId", "mediaId", "status", "note", "submittedAt", "createdAt", "updatedAt") ON public.submissions TO sf9;
 DROP POLICY IF EXISTS sf9_select ON public.submissions;
 CREATE POLICY sf9_select ON public.submissions FOR SELECT TO sf9 USING (true);
-GRANT INSERT ("id", "assignmentId", "studentId", "mediaId", "note", "status", "submittedAt", "updatedAt", "createdAt") ON public.submissions TO sf9;
+GRANT INSERT ("attempt", "id", "assignmentId", "studentId", "mediaId", "note", "status", "submittedAt", "updatedAt", "createdAt") ON public.submissions TO sf9;
 DROP POLICY IF EXISTS sf9_insert ON public.submissions;
 CREATE POLICY sf9_insert ON public.submissions FOR INSERT TO sf9 WITH CHECK (true);
-GRANT UPDATE ("mediaId", "note", "submittedAt", "status", "updatedAt") ON public.submissions TO sf9;
+GRANT UPDATE ("status", "updatedAt") ON public.submissions TO sf9;
 DROP POLICY IF EXISTS sf9_update ON public.submissions;
 CREATE POLICY sf9_update ON public.submissions FOR UPDATE TO sf9 USING (true) WITH CHECK (true);
 
@@ -182,10 +182,10 @@ GRANT INSERT ("id", "studentId", "mode", "score", "total", "durationSeconds", "c
 DROP POLICY IF EXISTS sf9_insert ON public.battle_attempts;
 CREATE POLICY sf9_insert ON public.battle_attempts FOR INSERT TO sf9 WITH CHECK (true);
 
-GRANT SELECT ("id", "userId", "sender", "body", "createdAt") ON public.support_messages TO sf9;
+GRANT SELECT ("requestId", "id", "userId", "sender", "body", "createdAt") ON public.support_messages TO sf9;
 DROP POLICY IF EXISTS sf9_select ON public.support_messages;
 CREATE POLICY sf9_select ON public.support_messages FOR SELECT TO sf9 USING (true);
-GRANT INSERT ("id", "userId", "sender", "body", "createdAt") ON public.support_messages TO sf9;
+GRANT INSERT ("requestId", "id", "userId", "sender", "body", "createdAt") ON public.support_messages TO sf9;
 DROP POLICY IF EXISTS sf9_insert ON public.support_messages;
 CREATE POLICY sf9_insert ON public.support_messages FOR INSERT TO sf9 WITH CHECK (true);
 

@@ -17,8 +17,12 @@ test('business login cannot administer identities, sessions, audit history or sc
     for (const sql of [
       'SELECT "passwordHash" FROM users', 'SELECT * FROM sf_auth.sessions',
       "UPDATE users SET role='platform_admin'", 'UPDATE users SET "isActive"=true',
+      'UPDATE subscriptions SET "pricePerSeat"=1',
+      'INSERT INTO subscriptions ("pricePerSeat") VALUES (1)',
       'UPDATE mentor_profiles SET "isVerified"=true',
       "UPDATE org_memberships SET role='college_admin'",
+      'SELECT * FROM public.evaluation_eligibility', 'UPDATE submissions SET "mediaId"=NULL',
+      'UPDATE submissions SET attempt=1', 'UPDATE submissions SET "legacyReview"=false',
       'DELETE FROM attendance_decision_audits', 'DELETE FROM consent_records',
       'DELETE FROM media_assets', 'UPDATE feedback SET freeform=NULL',
       'CREATE TABLE public.sf9_probe(id text)', 'SET ROLE skillflex_auth_owner',

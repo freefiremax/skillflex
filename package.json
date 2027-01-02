@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test:security": "node --import tsx --test --test-concurrency=1 apps/api/src/modules/activity/*.test.ts tests/security.test.mjs tests/edge.test.mjs",
+    "test:security": "node --import tsx --test --test-concurrency=1 apps/api/src/modules/activity/*.test.ts tests/security.test.mjs tests/edge.test.mjs tests/scoring.test.mjs tests/demo-credentials.test.mjs tests/design-tokens.test.mjs",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "npm run dev -w @skillflex/api",
     "dev:web": "npm run dev -w @skillflex/web",
@@ -23,14 +23,16 @@
     "db:push": "npm run push -w @skillflex/db",
     "db:seed": "npm run seed -w @skillflex/db",
     "db:studio": "npm run studio -w @skillflex/db",
-    "db:reset": "npm run reset -w @skillflex/db",
     "env": "node scripts/ensure-env.mjs",
-    "setup": "npm install && npm run env && npm run db:generate && npm run db:push && npm run db:seed"
+    "setup": "npm ci && npm run env && npm run db:generate"
   },
   "overrides": {
     "@prisma/config@6.19.3": {
       "effect": "3.22.6",
       "deepmerge-ts": "8.0.3"
+    },
+    "miniflare": {
+      "ws": "8.23.4"
     }
   },
   "devDependencies": {

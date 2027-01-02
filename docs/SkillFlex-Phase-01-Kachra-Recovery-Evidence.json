@@ -1,0 +1,66 @@
+{
+  "phase": "01",
+  "step": "11.2",
+  "phase_status": "PARTIAL",
+  "source": {
+    "display_name": "kachra",
+    "ref": "sjfhiemzegdrvgnpxefk",
+    "region": "ap-south-1",
+    "postgresql": "17.11",
+    "snapshot_at_utc": "2026-12-31T05:02:32.660258Z",
+    "method": "single-statement catalog and row export via authorized SQL connector with server-side OpenPGP encryption",
+    "hosted_mutations": 0
+  },
+  "excluded_production_project": {
+    "display_name": "skillflex-staging",
+    "ref": "gpasfonvmtwokmnnuyki",
+    "project_specific_access": false
+  },
+  "dependencies": {
+    "idle_client_sessions_by_role": {"supabase_admin": 2, "authenticator": 1, "pgbouncer": 1},
+    "unclassified_client_sessions_in_sample": 0,
+    "source_realtime_tables": ["listings", "order_events", "orders"],
+    "external_consumers_fully_excluded": false
+  },
+  "source_and_restored_counts": {"listings": 6, "orders": 10, "profiles": 0, "order_events": 0},
+  "verified": {
+    "independent_postgresql_major": 17,
+    "independent_instance_version": "17.12",
+    "network": "none",
+    "storage": "temporary in-memory PostgreSQL data directory",
+    "restored_from_final_encrypted_artifact": true,
+    "exact_row_values_and_core_catalog": true,
+    "tables": 4,
+    "columns": 43,
+    "constraints": 12,
+    "foreign_keys": 3,
+    "valid_indexes": 5,
+    "rls_policies": 8,
+    "schema_acl_entries": 7,
+    "default_acl_entries": 96,
+    "user_managed_sequences": 0,
+    "user_managed_functions": 0,
+    "user_managed_triggers": 0,
+    "publication_table_memberships": 3,
+    "archive_internal_checksums_passed": 6,
+    "outer_checksum_passed": true,
+    "temporary_container_and_plaintext_removed": true
+  },
+  "limits": {
+    "first_local_attempt": "Rolled back because uuid_generate_v4 required the source extension search path. Corrected and restored successfully twice.",
+    "managed_auth_fk": "Minimal empty auth.users table for independent verification only.",
+    "platform_roles": "Definitions and memberships recorded as metadata. Required ACL principals modeled as non-login roles for local verification.",
+    "full_supabase_recovery_verified": false,
+    "control_plane_and_external_application_configuration_verified": false,
+    "historical_automated_tests_preserved": 53,
+    "regression_tests_rerun": 0
+  },
+  "encrypted_backup": {
+    "name": "SkillFlex-Phase-01-Kachra-Backup.tar.gz.gpg",
+    "encryption": "OpenPGP AES-256 with independent randomly generated recovery key",
+    "bytes": 10655,
+    "sha256": "6c8360fc6f9534a5952449276885dda0e1dfe7a7564e7beedcf979b3aab122b8",
+    "key_stored_separately": true,
+    "owner_off_workspace_copy_verified": false
+  }
+}

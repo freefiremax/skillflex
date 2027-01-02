@@ -1,5 +1,17 @@
 # SkillFlex Phase 01 security review
 
+## Phase 02.1 · 2026-12-31 · Local verification passed
+
+P2-01 through P2-06 implemented locally. This supersedes the planning notes below. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Only one optional resubmission after the first human evaluation is published. Keep immutable attempts, original completion credit, current verified mentor authorization and one equal eligibility unit per distinct evaluation. Never infer missing legacy recordings or a final score rule.
+
+Apply add-submission-attempts.sql transactionally after Phase 01 on disposable local fixtures only. Read the [implementation report](phase-02-1.md) for files, migration, commands and evidence. PostgreSQL 17.12 passed 54/54 tests and separate independent migration recovery. Two Chromium workflows, type checks, build and both zero-finding audits passed. Codex Cloud only. Keep P2-07 through P2-17 and the hosted backlog open. Stop for owner review of legacy handling and score policy before further work.
+
+## 2026-12-31 · Codex Cloud only
+
+**Phase 01 PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED.** This supersedes earlier next steps. Supabase staging sjfhiemzegdrvgnpxefk remains reserved. No production access. Antigravity and GitHub Actions execution plans are canceled. Preserve both backup ZIPs. The [hosted release gate](hosted-verification-backlog.md) is mandatory before deployment or final readiness.
+
+Miniflare now uses ws 8.23.4. All 53 local cases, type checks, production build and both audits passed. See [commands and evidence](local-security-review.md). Phase 02 is authorized. [Audit and checklist](phase-02-checklist.md) delivered before code changes. Next, test the one-resubmission limit and second human evaluation locally. Clarify timing before implementation. Preserve seven-day switching, cross-institution access, equal evaluation compensation, ₹4,000 per student per semester, multilingual lavender UI and the future AI architecture.
+
 **Phase 01 remains PARTIAL. Hold merge and deployment.** **Production boundary.** The owner confirmed on 2026-12-29 that `skillflex-staging` serves the live site. Do not connect to it or run any checks, migrations, restores or reversals there. Only use a separate database independently verified to have no live traffic, credentials, jobs or integrations. See the [impact review](#production-connection-confirmed-on-2026-12-29).
 
 Current [Step 8 authentication and migration requirements](#step-8--restricted-authentication-and-permanent-session-revocation) supersede the earlier login and session observations. Earlier sections retain their historical evidence.
@@ -621,3 +633,29 @@ Planning only. The Step 10 recovery tree matched 460b6e4 against 26a7135. All 53
 - [SkillFlex-Phase-01-Step-11-Preflight](SkillFlex-Phase-01-Step-11-Preflight.md)
 - [SkillFlex-Staging-Environment-Variables](SkillFlex-Staging-Environment-Variables.md)
 - [SkillFlex-Staging-Setup-Guide](SkillFlex-Staging-Setup-Guide.md)
+
+## Step 11.1 — Supabase capacity and eligibility
+
+The read-only inventory verified one Free organization with both project slots used. The live project called skillflex-staging and unrelated kachra both count. Provisioning is blocked pending an eligible Free slot and separate approval. Suggest skillflex-p01-stg-db in Mumbai. Provider feature compatibility does not prove migration or restricted-role behavior on a new target. Phase 01 remains PARTIAL. See the [capacity report](SkillFlex-Phase-01-Step-11-1-Capacity.md).
+
+### Staging database provider eligibility follow-up
+
+The connected Supabase Free quota is exhausted across Owner/Admin organizations. A new organization under that same allowance adds no slot. Neon Free PostgreSQL 17 in Singapore is a conditional fallback for synthetic database rehearsal only. Account eligibility and hosted SQL behavior are unverified. Preserve production Supabase, leave both existing projects untouched and retain Supabase-specific hosted gates. Phase 01 remains PARTIAL. See the [provider comparison](SkillFlex-Phase-01-Staging-Database-Provider-Comparison.md).
+
+### kachra read-only inspection · 2026-12-31
+
+The owner canceled Neon and authorized read-only inspection. Kachra is a populated, separate Free project. The four existing public tables contain 16 records and three are enrolled in Realtime. Preserve the project and its ACLs. App owners, external dependencies, hosted Auth settings, capacity headroom and independent recovery remain unresolved. The shared public schema is unsuitable for full SkillFlex staging. The 53 local passes remain historical evidence. Phase 01 remains PARTIAL. See the [kachra inspection](SkillFlex-Phase-01-Kachra-Read-Only-Inspection.md).
+
+## Step 11.2 — kachra backup and independent recovery
+
+The owner selected kachra for possible staging reuse. Exported and encrypted the existing application with 16 rows, verified exact recovery of database state twice on network-isolated PostgreSQL 17, and checked the final artifact checksum. Managed Supabase recovery and durable owner custody are open. No destructive conversion, rotation, rename, migrations or deploy ran. Preserve production, the existing security implementation, the historical 53 passes, the cumulative patch and both Phase 02 diagnostics. Phase 01 remains PARTIAL. See the [backup report](SkillFlex-Phase-01-Kachra-Backup-Report.md) and [proposal](SkillFlex-Phase-01-Kachra-Repurposing-Plan.md).
+
+## Step 11.3 — Staging database retirement
+
+The approved cleanup retired four obsolete tables and three Realtime memberships on sjfhiemzegdrvgnpxefk after matching its live state to the verified backup. The resulting public application inventory is empty and the managed schemas, publication, roles and shared defaults remain. The organization is Free and the connector reports TLS 1.3. Rename and scoped credential work are pending. No SkillFlex migrations, deployment, or Phase 02 work occurred. Preserve the historical 53 passes, patch and resubmission issues. Phase 01 remains PARTIAL. See the [retirement report](SkillFlex-Phase-01-Step-11-3.md) and [clean baseline](SkillFlex-Staging-Clean-Baseline.md).
+
+## Step 11.4 — Hosted database preflight and local rehearsal
+
+**Session pooler follow-up.** The runner could not reach TCP 5432 or access the staging variable at runtime. Keep the migration hold until the exposed staging credential has been replaced, a verified TLS session confirms the authorized project, and separate login privileges have been demonstrated. See [retry evidence](SkillFlex-Phase-01-Step-11-4.md#session-pooler-retry).
+
+The authorized empty staging database remains on Free in Mumbai, PostgreSQL 17.11 and connector TLS 1.3. Scoped credentials and management configuration were unavailable. No hosted writes or application tests ran. Local PostgreSQL 19 regression cases passed and the local PostgreSQL 17.12 logical archive restored independently with verified session and audit rollback. TypeScript and build passed. Development-inclusive audit reported three high findings through ws; production-only audit had zero findings. Resume Step 11.4 after credential and dashboard preflight. Do not start Step 11.5. Phase 01 remains PARTIAL. See the [Step 11.4 report](SkillFlex-Phase-01-Step-11-4.md).

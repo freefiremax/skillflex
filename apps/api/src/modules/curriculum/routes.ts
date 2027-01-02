@@ -1,7 +1,11 @@
+import { publishedAssignment } from '../curriculum/visibility.js'
+import { rubricPercent } from '../submissions/scoring.js'
+import { lifecycle } from '../submissions/lifecycle.js'
 import { administrativeWrite } from '../../lib/audit.js'
 import type { FastifyInstance } from 'fastify'
 import { type MediaAsset, prisma, readObjectList, readRecord } from '@skillflex/db'
 import {
+  SUPPORTED_LANGUAGES,
   createTrackSchema,
   createAssignmentSchema,
   type Language,
@@ -9,7 +13,7 @@ import {
 } from '@skillflex/shared'
 import { submissionPlayback } from '../media/access.js'
 import { currentUser, currentStudentId, notFound, requireAuth, requireRole } from '../../lib/auth.js'
-import { playableUrl } from '../../lib/media.js'
+import { playableUrl, playbackTtl } from '../../lib/media.js'
 
 /**
  * Curriculum read + authoring.
@@ -62,9 +66,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
                   title: l.title,
                   summary: l.summary,
                   durationSeconds: l.durationSeconds,
-                  /** Which languages this lesson actually exists in. */
-                  availableLanguages: l.assets.map((a) => a.language as Language),
-                  playbackUrl: await pickAsset(l.assets, language),
+                  ...await pickAsset(l.assets, language),
                 })),
               ),
             })),
@@ -87,7 +89,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
         assignments: { where: { isPublished: true } },
       },
     })
-    if (!lesson) throw notFound('Lesson not found')
+    if (!lesson || (request.auth?.role === 'student' && !lesson.module.track.isPublished)) throw notFound('Lesson not found')
 
     /**
      * The caller's own submission state per assignment, so the lesson page can
@@ -104,7 +106,9 @@ export async function curriculumRoutes(app: FastifyInstance) {
       studentId && lesson.assignments.length > 0
         ? await prisma.submission.findMany({
             where: { studentId, assignmentId: { in: lesson.assignments.map((a) => a.id) } },
+            orderBy: { attempt: 'asc' },
             select: {
+              attempt: true, legacyReview: true,
               id: true,
               assignmentId: true,
               status: true,
@@ -121,8 +125,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
       durationSeconds: lesson.durationSeconds,
       track: { id: lesson.module.track.id, title: lesson.module.track.title },
       module: { id: lesson.module.id, title: lesson.module.title },
-      availableLanguages: lesson.assets.map((a) => a.language as Language),
-      playbackUrl: await pickAsset(lesson.assets, language),
+      ...await pickAsset(lesson.assets, language),
       assignments: lesson.assignments.map((a) => {
         const sub = byAssignment.get(a.id)
         return {
@@ -133,6 +136,7 @@ export async function curriculumRoutes(app: FastifyInstance) {
           rubric: readObjectList<RubricCriterion>(a.rubric),
           // Same shape as /my-week's per-assignment state, plus the feedback id
           // so the link can land on the right card rather than the whole list.
+          ...lifecycle(sub),
           mySubmission: sub
             ? {
                 id: sub.id,
@@ -150,36 +154,32 @@ export async function curriculumRoutes(app: FastifyInstance) {
   app.get('/assignments/:id', { preHandler: requireAuth }, async (request) => {
     const { id } = request.params as { id: string }
     const assignment = await prisma.assignment.findUnique({
-      where: { id },
+      where: { id, ...(request.auth?.role === 'student' ? publishedAssignment : {}) },
       include: { lesson: true },
     })
     if (!assignment) throw notFound('Assignment not found')
 
-    let mine = null
-    if (request.auth?.studentId) {
-      const submission = await prisma.submission.findUnique({
-        where: {
-          assignmentId_studentId: {
-            assignmentId: id,
-            studentId: request.auth.studentId,
-          },
-        },
-        include: { media: true, feedback: true },
-      })
-      if (submission) {
-        mine = {
-          id: submission.id,
-          status: submission.status,
-          submittedAt: submission.submittedAt,
-          // Not media.playbackUrl: signing providers leave that column null and
-          // mint per read. Same rule as pickAsset() above.
-          playbackUrl: await submissionPlayback(currentUser(request), submission.media),
-          hasFeedback: Boolean(submission.feedback),
-        }
-      }
-    }
+    const attempts = request.auth?.studentId ? await prisma.submission.findMany({
+      where: { assignmentId: id, studentId: request.auth.studentId },
+      orderBy: { attempt: 'desc' },
+      include: { media: true, feedback: { select: { id: true, rubricScores: true } } },
+    }) : []
+    const history = await Promise.all(attempts.map(async s => ({
+      id: s.id, attempt: s.attempt, legacyReview: s.legacyReview,
+      submittedAt: s.submittedAt, status: s.status, feedbackId: s.feedback?.id ?? null,
+      hasFeedback: Boolean(s.feedback),
+      score: s.status === 'reviewed' && s.feedback ? rubricPercent(assignment.rubric, s.feedback.rubricScores) : null,
+      playbackUrl: await submissionPlayback(currentUser(request), s.media),
+    })))
+    const mine = history[0] ?? null
+    const scores = history.flatMap(item => item.score === null ? [] : [item.score])
+    const first = history.find(item => item.attempt === 1)?.score
+    const second = history.find(item => item.attempt === 2)?.score
 
     return {
+      ...lifecycle(attempts[0]), history,
+      score: scores.length ? Math.max(...scores) : null,
+      scoreChange: first != null && second != null ? second - first : null,
       id: assignment.id,
       title: assignment.title,
       brief: assignment.brief,
@@ -198,11 +198,12 @@ export async function curriculumRoutes(app: FastifyInstance) {
     const studentId = currentStudentId(request)
 
     const assignments = await prisma.assignment.findMany({
-      where: { isPublished: true },
+      where: publishedAssignment,
       include: {
         lesson: { include: { module: { include: { track: true } } } },
         submissions: {
           where: { studentId },
+          orderBy: { attempt: 'desc' },
           include: { feedback: true },
         },
       },
@@ -212,6 +213,11 @@ export async function curriculumRoutes(app: FastifyInstance) {
     return {
       assignments: assignments.map((a) => {
         const sub = a.submissions[0]
+        const best = a.submissions.flatMap(item => {
+          if (item.status !== 'reviewed' || !item.feedback) return []
+          const score = rubricPercent(a.rubric, item.feedback.rubricScores)
+          return score === null ? [] : [{ score, attempt: item.attempt, rubricScores: item.feedback.rubricScores }]
+        }).sort((left, right) => right.score - left.score || left.attempt - right.attempt)[0]
         return {
           id: a.id,
           title: a.title,
@@ -220,9 +226,12 @@ export async function curriculumRoutes(app: FastifyInstance) {
           lesson: { id: a.lesson.id, title: a.lesson.title },
           track: a.lesson.module.track.title,
           status: sub?.status ?? 'not_started',
+          ...lifecycle(sub),
+          completed: a.submissions.some(s => s.status === 'reviewed' && s.feedback),
           submissionId: sub?.id ?? null,
-          hasFeedback: Boolean(sub?.feedback),
-          rubricScores: sub?.feedback ? readRecord(sub.feedback.rubricScores) : null,
+          hasFeedback: a.submissions.some(s => s.feedback),
+          score: best?.score ?? null,
+          rubricScores: best ? readRecord(best.rubricScores) : null,
         }
       }),
     }
@@ -257,26 +266,36 @@ export async function curriculumRoutes(app: FastifyInstance) {
   })
 }
 
-/**
- * Resolve a lesson to one playable URL for the requested language, falling back
- * through hi -> en rather than returning nothing. A student who picked Hindi
- * and hits an English-only lesson should still be able to watch it.
- *
- * Async because providers that sign mint the URL per read — see playableUrl().
- * Without a media row this is synchronous work, but the signature must not
- * depend on which language happened to be found.
- */
+// Only offer supported, signable lesson videos. Sign just the selected version.
+// Keep the lesson's planned duration separate from the actual media duration.
 async function pickAsset(
-  assets: Array<{
-    language: string
-    media: MediaAsset | null
-  }>,
+  assets: Array<{ language: string; media: MediaAsset | null }>,
   language?: Language,
-): Promise<string | null> {
-  const order = [language, 'hi', 'en'].filter(Boolean) as string[]
-  for (const lang of order) {
-    const hit = assets.find((a) => a.language === lang && a.media)
-    if (hit?.media?.kind === 'lesson_video') return playableUrl(hit.media)
+) {
+  const videos = new Map<Language, MediaAsset>()
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const media = assets.find(a => a.language === lang)?.media
+    if (media?.kind === 'lesson_video' && playbackTtl(media) > 0) videos.set(lang, media)
   }
-  return null
+  const order = new Set<Language>([language ?? 'hi', 'hi', 'en'])
+  for (const lang of order) {
+    const media = videos.get(lang)
+    if (!media) continue
+    const playbackUrl = await playableUrl(media)
+    if (playbackUrl) {
+      return {
+        availableLanguages: [...videos.keys()],
+        playbackLanguage: lang,
+        playbackDurationSeconds: media.durationSeconds && media.durationSeconds > 0 ? media.durationSeconds : null,
+        playbackUrl,
+      }
+    }
+    videos.delete(lang)
+  }
+  return {
+    availableLanguages: [...videos.keys()],
+    playbackLanguage: null,
+    playbackDurationSeconds: null,
+    playbackUrl: null,
+  }
 }

@@ -4,21 +4,38 @@
  * students already auto-assigned, a two-track curriculum with assignments, and
  * a couple of submissions with real mentor feedback + a derived weekly plan.
  *
- * Every login below uses the password: password123
+ * The operator supplies an ephemeral password for a disposable socket-only database.
  */
+import { Client } from 'pg'
 import bcrypt from 'bcryptjs'
 import { PrismaClient } from '@prisma/client'
-import { startOfWeekIST } from '@skillflex/shared'
+import { STANDARD_SEAT_PRICE, startOfWeekIST } from '@skillflex/shared'
 
 const prisma = new PrismaClient()
-const PASSWORD = 'password123'
+
 
 async function main() {
   if (process.env.NODE_ENV === 'production' || process.env.VERCEL || process.env.CLOUDFLARE) {
     throw new Error('Demo seed is disabled in production')
   }
+  const password = process.env.SKILLFLEX_LOCAL_SEED_PASSWORD
+  const url = new URL(process.env.DATABASE_URL ?? 'about:blank')
+  const socket = url.searchParams.get('host') ?? ''
+  if (!password || password.length < 20 || url.protocol !== 'postgresql:' ||
+      url.hostname !== 'localhost' || url.pathname !== '/skillflex_demo_disposable' ||
+      url.username !== 'postgres' || !/^\/tmp\/sf-demo\.[a-zA-Z0-9]+$/.test(socket) ||
+      [...url.searchParams].length !== 1 || !/^[0-9]+$/.test(url.port)) {
+    throw new Error('Seed requires an isolated disposable local PostgreSQL socket and ephemeral password')
+  }
+  const probe = new Client({ host: socket, port: Number(url.port), user: 'postgres',
+    database: 'skillflex_demo_disposable', ssl: false })
+  await probe.connect()
+  try {
+    const { rows } = await probe.query("SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses')='' AS isolated")
+    if (!rows[0]?.isolated) throw new Error('Seed requires socket-only PostgreSQL')
+  } finally { await probe.end() }
   console.log('Seeding SkillFlex demo data...')
-  const passwordHash = await bcrypt.hash(PASSWORD, 10)
+  const passwordHash = await bcrypt.hash(password, 10)
 
   // --- Clean slate (dev only) --------------------------------------------
   await prisma.$transaction([
@@ -55,7 +72,7 @@ async function main() {
     data: { orgId: org.id, name: 'TE Computer 2026', year: 2026 },
   })
   await prisma.subscription.create({
-    data: { orgId: org.id, seats: 120, status: 'active', pricePerSeat: 50000 },
+    data: { orgId: org.id, seats: 120, status: 'active', pricePerSeat: STANDARD_SEAT_PRICE.amountPaise },
   })
 
   // --- Platform + college admin ------------------------------------------
@@ -461,7 +478,7 @@ async function main() {
 Seed complete.
 
   College:        Amrutvahini College of Engineering  (slug: avcoe)
-  Password (all): ${PASSWORD}
+  Use your configured ephemeral local password.
 
   Platform admin  admin@skillflex.in
   College admin   tpo@avcoe.in
@@ -475,8 +492,8 @@ Seed complete.
 }
 
 main()
-  .catch((err) => {
-    console.error(err)
+  .catch(() => {
+    console.error('Local fixture setup failed')
     process.exit(1)
   })
   .finally(() => prisma.$disconnect())

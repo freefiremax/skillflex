@@ -1,3 +1,4 @@
+import { useMyMentor, switchMessage } from './useMyMentor'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -43,14 +44,16 @@ export default function BrowseMentorsPage() {
   if (q.trim()) params.set('q', q.trim())
 
   const mentors = useQuery({
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     queryKey: ['mentors', language, skill, q],
     queryFn: () => api.get<{ mentors: MentorCard[] }>(`/mentorship/mentors?${params.toString()}`),
   })
 
-  const current = useQuery({
-    queryKey: ['my-mentor'],
-    queryFn: () => api.get<{ mentor: { id: string; name: string } | null }>('/mentorship/me'),
-  })
+  const current = useMyMentor()
+  const refresh = () => Promise.all(['my-mentor', 'switch-history', 'mentors'].map(
+    key => queryClient.invalidateQueries({ queryKey: [key] }),
+  ))
 
   const doSwitch = useMutation({
     mutationFn: () =>
@@ -59,9 +62,9 @@ export default function BrowseMentorsPage() {
         reasonCode,
         ...(note.trim() ? { note: note.trim() } : {}),
       }),
+    onError: async () => { await refresh() },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['my-mentor'] })
-      await queryClient.invalidateQueries({ queryKey: ['switch-history'] })
+      await refresh()
       setSelected(null)
       navigate('/mentor')
     },
@@ -70,6 +73,18 @@ export default function BrowseMentorsPage() {
   const currentMentor = current.data?.mentor
   const currentId = currentMentor?.id
   const list = mentors.data?.mentors ?? []
+
+  const eligible = current.data?.canSwitch && !current.isError && !mentors.isError
+  const checking = current.isFetching || mentors.isFetching
+  const available = selected && selected.id !== currentId && list.some(m => m.id === selected.id && m.hasCapacity)
+  const blocked = !eligible || !available || checking || doSwitch.isPending
+  const notice = (
+    <div role="status" style={{ marginBottom: 16, overflowWrap: 'anywhere' }}>
+      {current.isError || mentors.isError
+        ? <button className="master-chip" onClick={() => void refresh()}>Could not check availability. Retry</button>
+        : switchMessage(current.data)}
+    </div>
+  )
 
   // ---------------------------------------------------------------------------
   // Confirmation Flow
@@ -81,6 +96,7 @@ export default function BrowseMentorsPage() {
           type="button"
           className="master-chip"
           style={{ marginBottom: '20px', alignSelf: 'flex-start' }}
+          disabled={doSwitch.isPending}
           onClick={() => setSelected(null)}
         >
           ← Back to mentors list
@@ -108,17 +124,19 @@ export default function BrowseMentorsPage() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: 'var(--master-green-dark)', fontSize: '14px', marginBottom: '4px' }}>
-              <span>✓ Guaranteed 100% Free Switch</span>
+              <span>✓ No extra charge</span>
             </div>
             <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-dim)', lineHeight: 1.45 }}>
-              You pay nothing. You keep every piece of past feedback, task video, and scorecard. {selected.name} will be briefed on your history so you never have to start over.
+              Your feedback and scores stay with you. {selected.name} will review pending work.
             </p>
           </div>
 
+          {notice}
+          {!available && !checking && !doSwitch.isPending && <p role="alert">This mentor is no longer available to switch to. Return to the list for current options.</p>}
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              doSwitch.mutate()
+              if (!blocked) doSwitch.mutate()
             }}
           >
             <div style={{ marginBottom: '18px' }}>
@@ -156,12 +174,12 @@ export default function BrowseMentorsPage() {
 
             <ErrorNote error={doSwitch.error} />
 
-            <div style={{ display: 'flex', gap: '12px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
               <button
                 type="submit"
                 className="master-btn-primary"
                 style={{ flex: 1, justifyContent: 'center', padding: '16px', fontSize: '16px', background: 'linear-gradient(135deg, var(--cta-from), var(--cta-to))' }}
-                disabled={doSwitch.isPending}
+                disabled={blocked}
               >
                 {doSwitch.isPending ? 'Switching mentor…' : `Confirm switch to ${selected.name}`}
               </button>
@@ -216,7 +234,7 @@ export default function BrowseMentorsPage() {
               textTransform: 'uppercase',
             }}
           >
-            <span>🔄 Guaranteed Freedom to Switch</span>
+            <span>🔄 Verified mentors · ₹0 to switch</span>
           </div>
           <h1 style={{ fontSize: 'clamp(28px, 4vw, 36px)', fontWeight: 850, margin: '0 0 10px', color: '#fff', lineHeight: 1.15 }}>
             Find & Switch to Your Ideal Mentor
@@ -268,11 +286,12 @@ export default function BrowseMentorsPage() {
           </div>
 
           <div style={{ fontSize: '13px', color: 'var(--text-dim)', fontWeight: 600 }}>
-            Switching is free, instant, and preserves all your past submissions.
+            Automatic matching does not start the seven-day wait.
           </div>
         </div>
       )}
 
+      {notice}
       {/* Filter Card */}
       <article className="master-card" style={{ marginBottom: '24px', padding: '20px' }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '14px' }}>
@@ -444,10 +463,10 @@ export default function BrowseMentorsPage() {
                           ? 'linear-gradient(135deg, var(--cta-from), var(--cta-to))'
                           : 'var(--master-muted)',
                       }}
-                      disabled={!m.hasCapacity}
-                      onClick={() => setSelected(m)}
+                      disabled={!eligible || checking || !m.hasCapacity}
+                      onClick={() => { doSwitch.reset(); setSelected(m) }}
                     >
-                      {m.hasCapacity ? `🔄 Switch to ${m.name.split(' ')[0]} →` : 'At Capacity'}
+                      {!m.hasCapacity ? 'At Capacity' : !eligible ? 'Switch unavailable' : `🔄 Switch to ${m.name.split(' ')[0]} →`}
                     </button>
                   )}
                 </div>

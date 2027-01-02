@@ -44,28 +44,9 @@ export function onUnauthorized(listener: UnauthorizedListener | undefined) {
   unauthorizedListener = listener
 }
 
-/**
- * Describe a failure whose body is not our { error: { code, message } } envelope.
- *
- * This path is load-bearing, not defensive padding. A platform-level 404 or 500
- * from the host returns an HTML error page, `res.json()` throws, and the old code
- * collapsed every such case to the string "Request failed" — which is exactly
- * what masked a real API boot failure behind a message that read like a wrong
- * password. Say what actually came back.
- */
-function describeNonJsonFailure(res: Response, raw: string): ApiError {
-  const status = `${res.status}${res.statusText ? ` ${res.statusText}` : ''}`
-
-  if (raw.trimStart().startsWith('<')) {
-    return {
-      message: `Server returned ${status} as an HTML page instead of JSON — the API route is probably not deployed or is being swallowed by the SPA fallback.`,
-      code: 'NON_JSON_RESPONSE',
-    }
-  }
-
-  const snippet = raw.trim().slice(0, 300)
+function describeNonJsonFailure(res: Response): ApiError {
   return {
-    message: snippet ? `Server returned ${status}: ${snippet}` : `Server returned ${status} with an empty body.`,
+    message: res.status === 401 ? 'Please sign in again.' : 'The service could not complete your request. Try again.',
     code: 'NON_JSON_RESPONSE',
   }
 }
@@ -86,6 +67,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   let res: Response
   try {
     res = await fetch(`/api${path}`, { method, headers, body: payload,
+      ...(path.startsWith('/live/classes/') && path.endsWith('/peer') ? { signal: AbortSignal.timeout(10_000) } : {}),
       ...(path === '/auth/logout' ? { keepalive: true, signal: AbortSignal.timeout(8000) } : {}), })
   } catch {
     // fetch only rejects on a transport failure — DNS, offline, CORS preflight.
@@ -112,7 +94,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 
   if (!res.ok) {
-    const err: ApiError = data?.error ?? describeNonJsonFailure(res, raw)
+    const trusted = res.headers.get('X-SkillFlex-Error') === '1' &&
+      data?.error && typeof data.error.message === 'string' &&
+      res.status < 500
+    const err: ApiError = trusted && data?.error ? data.error :
+      res.status === 503 ? { code: 'SERVICE_UNAVAILABLE', message: 'The service is temporarily unavailable. Try again shortly.' } :
+        describeNonJsonFailure(res)
     // A dead/expired token: drop it so the app falls back to the login screen.
     if (res.status === 401 && token === getToken()) {
       setToken(null)
@@ -125,7 +112,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (data === undefined) {
     // A 200 that isn't JSON means index.html came back in place of the API —
     // returning it as T would fail later, somewhere far less obvious.
-    throw new ApiRequestError(res.status, describeNonJsonFailure(res, raw))
+    throw new ApiRequestError(res.status, describeNonJsonFailure(res))
   }
   return data as T
 }

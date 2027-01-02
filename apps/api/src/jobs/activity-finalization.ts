@@ -3,6 +3,7 @@ import type { FastifyBaseLogger } from 'fastify'
 import { env } from '../lib/env.js'
 import {
   finalizeActivitySessionById,
+  LIVE_ACTIVITY_HARD_CLOSE_MINUTES,
   type ActivityServiceDeps,
 } from '../modules/activity/service.js'
 
@@ -27,62 +28,39 @@ export async function runActivityFinalizationBatch(
   const maxLessonMs =
     (deps?.timing?.lessonMaxDurationSeconds ?? env.ACTIVITY_LESSON_MAX_DURATION_SECONDS) * 1000
 
-  // 1. Propagate ended/cancelled live classes that have not yet set finalizeAfter.
   const endedCutoff = new Date(now.getTime() - graceMs)
-  const pendingClassSessions = await prisma.learningActivitySession.findMany({
-    where: {
-      state: 'open',
-      classId: { not: null },
-      finalizeAfter: null,
-      liveClass: {
-        OR: [{ status: 'cancelled' }, { endedAt: { not: null, lte: endedCutoff } }],
-      },
-    },
-    take: batchSize,
-    select: { id: true, liveClass: { select: { status: true, endedAt: true } } },
-  })
-
-  for (const row of pendingClassSessions) {
-    const endedAt = row.liveClass?.endedAt ?? now
-    await prisma.learningActivitySession.updateMany({
-      where: { id: row.id, finalizeAfter: null },
-      data: {
-        effectiveEndAt: endedAt,
-        finalizeAfter:
-          row.liveClass?.status === 'cancelled'
-            ? now
-            : new Date(endedAt.getTime() + graceMs),
-        state: row.liveClass?.status === 'cancelled' ? 'cancelled' : 'finalizing',
-      },
-    })
-  }
-
-  // 2. Finalize due sessions (bounded batch).
   const hardLessonCutoff = new Date(now.getTime() - maxLessonMs)
-  const due = await prisma.learningActivitySession.findMany({
-    where: {
-      state: { in: ['open', 'finalizing'] },
-      OR: [
-        { finalizeAfter: { not: null, lte: now } },
-        { lessonId: { not: null }, effectiveStartAt: { lte: hardLessonCutoff } },
-      ],
-    },
-    orderBy: { finalizeAfter: 'asc' },
-    take: batchSize,
-    select: { id: true },
-  })
+  // Cancellation and finalization share one transaction in the finalizer.
+  // Also recover older cancelled sessions that were closed without a summary.
+  const due = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT s.id
+    FROM public.learning_activity_sessions s
+    LEFT JOIN public.live_classes c ON c.id = s."classId"
+    LEFT JOIN public.attendance_summaries a ON a."sessionId" = s.id
+    WHERE (
+      s.state IN ('open', 'finalizing') AND (
+        s."finalizeAfter" <= ${now}
+        OR (s."lessonId" IS NOT NULL AND s."effectiveStartAt" <= ${hardLessonCutoff})
+        OR c.status = 'cancelled'
+        OR COALESCE(c."endedAt", c."scheduledAt" +
+          make_interval(mins => c."durationMinutes" + ${LIVE_ACTIVITY_HARD_CLOSE_MINUTES}::int)) <= ${endedCutoff}
+      )
+    ) OR (s.state = 'cancelled' AND c.status = 'cancelled' AND a.id IS NULL)
+    ORDER BY COALESCE(s."finalizeAfter", s."openedAt"), s.id
+    LIMIT ${batchSize}
+  `
 
   let finalized = 0
   for (const item of due) {
     try {
       const result = await finalizeActivitySessionById(item.id, deps)
       if (result) finalized += 1
-    } catch (err) {
-      log?.error({ err, sessionId: item.id }, 'activity finalization failed for session')
+    } catch {
+      log?.error({ sessionId: item.id }, 'activity finalization failed for session')
     }
   }
 
-  // 3. Expire raw checkpoint rows ONLY for already-finalized sessions past
+  // Expire raw checkpoint rows only for already-finalized sessions past
   // the retention window. Summaries survive raw cleanup.
   const retentionDays =
     deps?.checkpointRetentionDays ?? env.ACTIVITY_CHECKPOINT_RETENTION_DAYS
@@ -112,14 +90,14 @@ export async function runActivityFinalizationBatch(
 
 export function startActivityFinalizationJob(log: FastifyBaseLogger): NodeJS.Timeout {
   setTimeout(() => {
-    void runActivityFinalizationBatch(log).catch((err) =>
-      log.error({ err }, 'activity finalization startup run crashed'),
+    void runActivityFinalizationBatch(log).catch(() =>
+      log.error({}, 'activity finalization startup run crashed'),
     )
   }, 15_000)
 
   const timer = setInterval(() => {
-    void runActivityFinalizationBatch(log).catch((err) =>
-      log.error({ err }, 'activity finalization job crashed'),
+    void runActivityFinalizationBatch(log).catch(() =>
+      log.error({}, 'activity finalization job crashed'),
     )
   }, FINALIZER_INTERVAL_MS)
 

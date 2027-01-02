@@ -575,19 +575,13 @@ Apply the Prisma schema.
 npm run db:seed
 ```
 
-Seed development/demo data.
+Seed synthetic fixtures in a disposable local PostgreSQL database named skillflex_demo_disposable. The server must listen only on a private Unix socket under /tmp/sf-demo.<suffix>. Provide a random password of at least 20 characters through SKILLFLEX_LOCAL_SEED_PASSWORD for this process. The seed replaces rows in the disposable database.
 
 ```bash
 npm run db:studio
 ```
 
 Open Prisma Studio.
-
-```bash
-npm run db:reset
-```
-
-Reset and reseed the database.
 
 ---
 

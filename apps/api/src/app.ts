@@ -1,3 +1,4 @@
+import { safeFrameworkError } from './lib/public-errors.js'
 import { randomUUID } from 'node:crypto'
 import { auditDenial } from './lib/audit.js'
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify'
@@ -6,7 +7,7 @@ import jwt from '@fastify/jwt'
 import multipart from '@fastify/multipart'
 import { ZodError } from 'zod'
 import { prisma } from '@skillflex/db'
-import { env, loadEnv, isServerless } from './lib/env.js'
+import { env, loadEnv } from './lib/env.js'
 import { HttpError } from './lib/auth.js'
 import { asDatabaseError } from './lib/db-errors.js'
 import { authRoutes } from './modules/auth/routes.js'
@@ -23,6 +24,7 @@ import { supportRoutes } from './modules/support/routes.js'
 import { orgRoutes } from './modules/orgs/routes.js'
 import { consentRoutes } from './modules/consent/routes.js'
 import { liveRoutes } from './modules/live/routes.js'
+import { livePeerRoutes } from './modules/live/peer.js'
 import { internalRoutes } from './modules/internal/routes.js'
 import { activityRoutes } from './modules/activity/routes.js'
 
@@ -40,6 +42,12 @@ export async function buildApp() {
   })
 
   app.addHook('onSend', auditDenial)
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (reply.statusCode >= 400 && String(reply.getHeader('content-type')).startsWith('application/json')) {
+      reply.header('X-SkillFlex-Error', '1')
+    }
+    return payload
+  })
   app.addHook('onRequest', async (_request, reply) => {
     reply.header('Cache-Control', 'private, no-store')
   })
@@ -79,8 +87,8 @@ export async function buildApp() {
           message: 'Some fields need fixing',
           code: 'VALIDATION_ERROR',
           fields: error.issues.map((i) => ({
-            path: i.path.join('.'),
-            message: i.message,
+            path: i.path.filter(part => typeof part === 'number' || /^[a-zA-Z][a-zA-Z0-9]{0,39}$/.test(String(part))).join('.'),
+            message: 'Check this field.',
           })),
         },
       })
@@ -113,16 +121,9 @@ export async function buildApp() {
       })
     }
 
-    if (status >= 500) {
-      request.log.error({ code: error.code }, 'unhandled error')
-      return reply.code(500).send({
-        error: { message: 'Something broke on our side', code: 'INTERNAL' },
-      })
-    }
-
-    return reply.code(status).send({
-      error: { message: error.message, ...(error.code ? { code: error.code } : {}) },
-    })
+    const safe = safeFrameworkError(status)
+    if (safe.status === 500) request.log.error({ category: safe.code }, 'unhandled error')
+    return reply.code(safe.status).send({ error: { message: safe.message, code: safe.code } })
   })
 
   app.setNotFoundHandler((request, reply) => {
@@ -151,15 +152,14 @@ export async function buildApp() {
       dbError = asDatabaseError(err) ?? new HttpError(503, 'The database did not answer', 'DB_UNAVAILABLE')
     }
 
-    if (dbError) reply.code(503)
+    if (dbError) {
+      reply.code(503)
+      _request.log.warn({ category: 'DB_UNAVAILABLE' }, 'health check failed')
+    }
 
     return {
       ok: !dbError,
       db: dbError ? 'down' : 'up',
-      ...(dbError ? { dbError: dbError.code } : {}),
-      mediaProvider: env.MEDIA_PROVIDER,
-      env: env.NODE_ENV,
-      serverless: isServerless(),
     }
   }
 
@@ -181,6 +181,7 @@ export async function buildApp() {
   await app.register(orgRoutes, { prefix: '/api/orgs' })
   await app.register(consentRoutes, { prefix: '/api/consent' })
   await app.register(liveRoutes, { prefix: '/api/live' })
+  await app.register(livePeerRoutes, { prefix: '/api/live' })
   await app.register(internalRoutes, { prefix: '/api/internal' })
   await app.register(activityRoutes, { prefix: '/api/activity' })
 

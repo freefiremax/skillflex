@@ -1,4 +1,6 @@
-import { prisma, readObjectList, readRecord } from '@skillflex/db'
+import { taskKey } from '../plans/service.js'
+import { bestEvaluations } from '../submissions/scoring.js'
+import { prisma, readObjectList } from '@skillflex/db'
 import { leaderboardScore, type EffortFacts } from '@skillflex/shared'
 
 /**
@@ -19,7 +21,7 @@ export async function loadEffortFacts(studentId: string): Promise<EffortFacts> {
     // Day streak, recomputed in app code (never SQL) so the IST boundary is
     // honoured — see the practice module's own derivation.
     streakDays(studentId),
-    prisma.submission.count({ where: { studentId, status: { in: ['submitted', 'in_review', 'reviewed'] } } }),
+    prisma.submission.count({ where: { studentId, attempt: 1, status: { in: ['submitted', 'in_review', 'reviewed'] } } }),
     prisma.liveClassRegistration.count({ where: { studentId, attendedAt: { not: null } } }),
     countPlanItemsDone(studentId),
     // Perfect* rounds of the battle games. A "won" round means every item was
@@ -54,7 +56,7 @@ export function effortScore(facts: EffortFacts): number {
 }
 
 /**
- * Average rubric score across a student's feedback, as a percentage 0–100.
+ * Average of the best finalized evaluation per assignment on the existing 0–100 scale.
  * This is the ONLY human-judgement number that feeds the level. It is read
  * here — never into the leaderboard, which must not leak one student's mentor
  * assessment to their classmates.
@@ -70,24 +72,8 @@ export async function averageRubricPct(studentId: string): Promise<number> {
     orderBy: { createdAt: 'desc' },
   })
 
-  if (feedback.length === 0) return 0
-
-  let total = 0
-  let criteria = 0
-  for (const f of feedback) {
-    const rubric = readObjectList<{ key: string; max: number }>(f.submission.assignment.rubric)
-    const scores = readRecord(f.rubricScores)
-    for (const criterion of rubric) {
-      const max = Number(criterion?.max)
-      const score = Number(scores[criterion?.key ?? ''] ?? 0)
-      if (max > 0) {
-        total += Math.min(100, (score / max) * 100)
-        criteria += 1
-      }
-    }
-  }
-
-  return criteria === 0 ? 0 : Math.round(total / criteria)
+  const best = bestEvaluations(feedback)
+  return best.length ? Math.round(best.reduce((sum, item) => sum + item.percent, 0) / best.length) : 0
 }
 
 /** The level — a pure fold over the two halves. Read here, never stored. */
@@ -135,12 +121,20 @@ async function streakDays(studentId: string): Promise<number> {
 async function countPlanItemsDone(studentId: string): Promise<number> {
   const plans = await prisma.weeklyPlan.findMany({
     where: { studentId },
-    select: { items: true },
+    select: { items: true, weekOf: true },
+    orderBy: { version: 'asc' },
   })
-  let done = 0
+  // The most recent occurrence of each weekly task wins. A later undo
+  // supersedes an older tick while completed tasks that rotated out still count.
+  const done = new Set<string>()
   for (const plan of plans) {
-    const items = readObjectList<{ done?: boolean }>(plan.items)
-    done += items.filter((i) => i?.done).length
+    const items = readObjectList<{ done?: boolean; title?: string }>(plan.items)
+    for (const item of items) {
+      if (typeof item?.title !== 'string') continue
+      const key = plan.weekOf.toISOString() + ':' + taskKey(item.title)
+      if (item.done) done.add(key)
+      else done.delete(key)
+    }
   }
-  return done
+  return done.size
 }

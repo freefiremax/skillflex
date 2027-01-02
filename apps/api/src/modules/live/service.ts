@@ -7,7 +7,24 @@ import {
   type LiveClassStatus,
 } from '@skillflex/shared'
 import { HttpError } from '../../lib/auth.js'
-import { playableUrl } from '../../lib/media.js'
+import { expired, playableUrl } from '../../lib/media.js'
+
+type Transaction = Parameters<Parameters<typeof prisma.$transaction>[0]>[0]
+
+export async function lockClass(tx: Transaction, id: string) {
+  await tx.$queryRaw`SELECT id FROM public.live_classes WHERE id = ${id} FOR UPDATE`
+}
+
+// Serialize the first decision as well as revisions to an existing decision.
+export async function lockAttendanceRegistration(
+  tx: Transaction, registrationId: string, classId: string,
+) {
+  const [registration] = await tx.$queryRaw<Array<{ id: string; studentId: string }>>`
+    SELECT id, "studentId" FROM public.live_class_registrations
+    WHERE id = ${registrationId} AND "classId" = ${classId} FOR UPDATE
+  `
+  return registration
+}
 
 /**
  * The subset of a LiveClass every serializer here needs. Written as a structural
@@ -56,13 +73,14 @@ export function visibilityFilter(orgIds: string[]) {
   return { OR: [{ orgId: null }, { orgId: { in: orgIds } }] }
 }
 
-/** Every college this user belongs to. Usually exactly one; zero for mentors. */
-export async function orgIdsForUser(userId: string): Promise<string[]> {
-  const memberships = await prisma.orgMembership.findMany({
-    where: { userId },
+/** Only an unambiguous student membership grants institution-scoped access. */
+export async function orgIdsForUser(userId: string, db: Transaction = prisma): Promise<string[]> {
+  const memberships = await db.orgMembership.findMany({
+    where: { userId, role: 'student' },
     select: { orgId: true },
+    take: 2,
   })
-  return memberships.map((m) => m.orgId)
+  return memberships.length === 1 ? [memberships[0]!.orgId] : []
 }
 
 /**
@@ -212,8 +230,8 @@ export async function serializeForMentor(
 }
 
 /** Load a class the mentor owns, or refuse. */
-export async function ownedClass(classId: string, mentorId: string) {
-  const cls = await prisma.liveClass.findUnique({
+export async function ownedClass(classId: string, mentorId: string, db: Transaction = prisma) {
+  const cls = await db.liveClass.findUnique({
     where: { id: classId },
     include: { recordingMedia: true, _count: { select: { registrations: true } } },
   })
@@ -225,44 +243,34 @@ export async function ownedClass(classId: string, mentorId: string) {
 /**
  * Register a student, guarding capacity and the class being still upcoming.
  *
- * The unique constraint on (classId, studentId) is what actually makes this
- * safe under concurrency — two taps on a slow connection race, and the second
- * one has to be a no-op rather than a second seat. So an existing row is
- * treated as success.
+ * Lock the class before checking remaining seats. A registration retry finds
+ * the original row and succeeds even when the class has since filled up.
  */
 export async function register(classId: string, studentId: string, orgIds: string[]) {
-  const cls = await prisma.liveClass.findFirst({
-    where: { id: classId, ...visibilityFilter(orgIds) },
-    include: { _count: { select: { registrations: true } } },
-  })
-  if (!cls) throw new HttpError(404, 'Class not found')
+  return prisma.$transaction(async (tx) => {
+    await lockClass(tx, classId)
+    const cls = await tx.liveClass.findFirst({
+      where: { id: classId, ...visibilityFilter(orgIds) },
+      include: { _count: { select: { registrations: true } } },
+    })
+    if (!cls) throw new HttpError(404, 'Class not found')
 
-  const existing = await prisma.liveClassRegistration.findUnique({
-    where: { classId_studentId: { classId, studentId } },
-  })
-  if (existing) return existing
+    const existing = await tx.liveClassRegistration.findUnique({
+      where: { classId_studentId: { classId, studentId } },
+    })
+    if (existing) return existing
 
-  const status = effectiveLiveClassStatus(cls)
-  if (status === 'cancelled') throw new HttpError(409, 'That class was cancelled', 'CLASS_CANCELLED')
-  if (status === 'ended') {
-    throw new HttpError(409, 'That class has already ended', 'CLASS_ENDED')
-  }
-  if (cls._count.registrations >= cls.capacity) {
-    throw new HttpError(409, 'That class is full', 'CLASS_FULL')
-  }
-
-  try {
-    return await prisma.liveClassRegistration.create({ data: { classId, studentId } })
-  } catch (err) {
-    // Lost the race described above. The other request created the row, which
-    // is the outcome this caller wanted anyway.
-    if ((err as { code?: string }).code === 'P2002') {
-      return prisma.liveClassRegistration.findUniqueOrThrow({
-        where: { classId_studentId: { classId, studentId } },
-      })
+    const status = effectiveLiveClassStatus(cls)
+    if (status === 'cancelled') throw new HttpError(409, 'That class was cancelled', 'CLASS_CANCELLED')
+    if (status === 'ended') {
+      throw new HttpError(409, 'That class has already ended', 'CLASS_ENDED')
     }
-    throw err
-  }
+    if (cls._count.registrations >= cls.capacity) {
+      throw new HttpError(409, 'That class is full', 'CLASS_FULL')
+    }
+
+    return tx.liveClassRegistration.create({ data: { classId, studentId } })
+  })
 }
 
 /**
@@ -275,23 +283,34 @@ export async function register(classId: string, studentId: string, orgIds: strin
 export async function saveProgress(input: {
   classId: string
   studentId: string
+  orgIds: string[]
   watchedSeconds: number
-  totalSeconds: number | null
 }) {
-  const { classId, studentId, watchedSeconds, totalSeconds } = input
+  const { classId, studentId, orgIds, watchedSeconds } = input
 
-  const existing = await prisma.liveClassRegistration.findUnique({
-    where: { classId_studentId: { classId, studentId } },
-  })
-  if (!existing) throw new HttpError(404, 'You are not registered for that class')
+  return prisma.$transaction(async (tx) => {
+    await lockClass(tx, classId)
+    const cls = await tx.liveClass.findFirst({
+      where: { id: classId, ...visibilityFilter(orgIds) },
+      include: { recordingMedia: true },
+    })
+    if (!cls) throw new HttpError(404, 'Class not found')
+    const media = cls.recordingMedia
+    if (!cls.recordingPublishedAt || !media || media.kind !== 'lecture_recording' ||
+      media.status !== 'ready' || expired(media)) {
+      throw new HttpError(400, 'That class has no recording', 'NO_RECORDING')
+    }
 
-  const furthest = Math.max(existing.watchedSeconds, watchedSeconds)
-  const completed =
-    existing.completedAt ??
-    (totalSeconds && furthest >= totalSeconds * RECORDING_COMPLETE_FRACTION ? new Date() : null)
+    const where = { classId_studentId: { classId, studentId } }
+    const existing = await tx.liveClassRegistration.findUnique({ where })
+    const furthest = Math.max(existing?.watchedSeconds ?? 0, watchedSeconds)
+    const completed = existing?.completedAt ?? (media.durationSeconds &&
+      furthest >= media.durationSeconds * RECORDING_COMPLETE_FRACTION ? new Date() : null)
 
-  return prisma.liveClassRegistration.update({
-    where: { id: existing.id },
-    data: { watchedSeconds: furthest, completedAt: completed },
+    if (!existing) await tx.liveClassRegistration.create({ data: { classId, studentId } })
+    return tx.liveClassRegistration.update({
+      where,
+      data: { watchedSeconds: furthest, completedAt: completed },
+    })
   })
 }

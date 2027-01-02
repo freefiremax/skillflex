@@ -98,7 +98,7 @@ export async function consentRoutes(app: FastifyInstance) {
         consents: true,
         studentProfile: {
           include: {
-            submissions: { include: { feedback: true, assignment: true } },
+            submissions: { include: { feedback: true, assignment: { include: { lesson: { include: { module: { include: { track: true } } } } } } } },
             weeklyPlans: true,
             switchEvents: true,
             activitySessions: {
@@ -120,18 +120,28 @@ export async function consentRoutes(app: FastifyInstance) {
       },
     })
 
+    const visibleFeedback = new Set(me?.studentProfile?.submissions.flatMap(s =>
+      s.assignment.isPublished && s.assignment.lesson.module.track.isPublished && s.feedback
+        ? [s.feedback.id] : []
+    ))
     return {
       exportedAt: new Date().toISOString(),
       account: me ? { id: me.id, name: me.name, email: me.email, role: me.role } : null,
       consents: me?.consents ?? [],
       submissions:
         me?.studentProfile?.submissions.map((s) => ({
-          assignment: s.assignment.title,
+          attempt: s.attempt,
+          assignment: s.assignment.isPublished && s.assignment.lesson.module.track.isPublished ? s.assignment.title : 'Unavailable assignment',
           submittedAt: s.submittedAt,
           status: s.status,
           feedback: s.feedback?.freeform ?? null,
         })) ?? [],
-      weeklyPlans: me?.studentProfile?.weeklyPlans ?? [],
+      weeklyPlans: me?.studentProfile?.weeklyPlans.map(({ items, sourceFeedbackIds, ...plan }) => {
+        const sources = Array.isArray(sourceFeedbackIds) ? sourceFeedbackIds : []
+        return sources.every(id => typeof id === 'string' && visibleFeedback.has(id))
+          ? { ...plan, items, sourceFeedbackIds }
+          : { ...plan, items: [], sourceFeedbackIds: [] }
+      }) ?? [],
       mentorSwitches: me?.studentProfile?.switchEvents ?? [],
       activitySummaries:
         me?.studentProfile?.activitySessions.map((s) => ({

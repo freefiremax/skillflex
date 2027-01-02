@@ -13,7 +13,6 @@
     "push": "dotenv -e ../../.env -- prisma db push --skip-generate",
     "seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
     "studio": "dotenv -e ../../.env -- prisma studio",
-    "reset": "dotenv -e ../../.env -- prisma db push --force-reset --skip-generate && npm run seed",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

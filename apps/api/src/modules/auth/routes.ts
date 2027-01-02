@@ -1,3 +1,4 @@
+import { enrolledStudent } from '../orgs/enrollment.js'
 import type { FastifyInstance } from 'fastify'
 import { env } from '../../lib/env.js'
 import { limitAccount, limitEndpoint } from './limits.js'
@@ -123,12 +124,19 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.get('/me', async (request) => {
     const { id, name, email, role, org, student, mentor } = await resolveSession(request, true)
+    // Legacy profile links can outlive a membership or role change.
+    const cohort = role === 'student' && student?.cohort && org
+      ? await prisma.cohort.findFirst({
+          where: { orgId: org.id, students: { some: { id: student.id, user: enrolledStudent(org.id) } } },
+          select: { name: true },
+        })
+      : null
     return {
       id, name, email, role, org,
-      student: student && { ...student, preferredLanguages: readList(student.preferredLanguages) as Language[] },
-      mentor: mentor && {
+      student: role === 'student' && student ? { ...student, cohort: cohort?.name ?? null, preferredLanguages: readList(student.preferredLanguages) as Language[] } : null,
+      mentor: role === 'mentor' && mentor ? {
         ...mentor, languages: readList(mentor.languages) as Language[], skills: readList(mentor.skills),
-      },
+      } : null,
     }
   })
 }

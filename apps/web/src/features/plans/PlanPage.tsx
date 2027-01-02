@@ -34,7 +34,12 @@ export default function PlanPage() {
   const toggle = useMutation({
     mutationFn: ({ planId, index, done }: { planId: string; index: number; done: boolean }) =>
       api.patch(`/plans/${planId}/items/${index}`, { done }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['plan-current'] }),
+    // Refresh on a stale-version conflict or a lost write response too.
+    onSettled: async () => {
+      await Promise.all(['plan-current', 'progress-me', 'progress-leaderboard'].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] }),
+      ))
+    },
   })
 
   if (isLoading) return <Loading rows={3} />
@@ -157,7 +162,7 @@ export default function PlanPage() {
                 key={`${plan.id}-${i}`}
                 style={{
                   background: '#fff',
-                  border: '1px solid var(--border)',
+                  border: '1px solid var(--line)',
                   borderRadius: '21px',
                   padding: '16px 18px',
                   display: 'flex',

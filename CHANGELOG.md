@@ -1,5 +1,77 @@
 # SkillFlex — build record
 
+## Phase 03 · COMPLETE — LOCAL VERIFIED
+
+03.2 accepted. [03.3 changes, commands and results](docs/phase-03-completion.md) cover room authorization before capture and media exchange, attendance concurrency and gates, recording recovery and termination. PostgreSQL 17.12 passed 76/76. Both Chromium layouts received audio and video via local signaling and TURN/TCP with synthetic devices. Build and TypeScript passed. Both audits reported zero findings. Cumulative checkpoint SkillFlex-Phase-03.zip against 26a7135. Await approval before Phase 04.
+
+Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Keep all release gates, legacy membership and account reconciliation, historical submission review and Phase 05 support dispatch risk. No attendance rollout.
+
+## Phase 03.2 · Local verification passed
+
+03.1 accepted. [College and platform results](docs/phase-03-2.md) cover enrollment, institution isolation, reporting scales, operator-only mentor approval and responsive queues. PostgreSQL 17.12 passed 72/72, Chromium passed at 390 and 1366 px, typecheck and build passed, both audits clean. Reconcile ambiguous memberships before relying on seat and roster comparisons. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Await [03.3 approval](docs/phase-03-checklist.md). Package recovery at Phase 03 completion only.
+
+## Phase 03.1 · Local verification passed
+
+Phase 02 accepted as COMPLETE — LOCAL VERIFIED. [Lifecycle results](docs/phase-03-1.md) cover complete human reviews, concurrent weekly plans, retained checkmarks and refreshed queues. PostgreSQL 17.12 passed 67/67, both Chromium layouts passed, TypeScript and build passed, both audits clean. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Wait for [03.2 approval](docs/phase-03-checklist.md). Package recovery only at Phase 03 completion.
+
+## Phase 02.5 · Phase 02 locally complete
+
+Phase 02.4 accepted. [All 17 fixes and verification](docs/phase-02-completion.md) include ₹4,000 per student per semester, new-seat default only, existing amounts preserved. PostgreSQL 17.12 passed 65/65, mobile and desktop pricing passed, build and TypeScript passed, both audits clean. Cumulative recovery checkpoint SkillFlex-Phase-02-5.zip against 26a7135. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Preserve the hosted gate and Phase 05 duplicate support-call risk. Await approval before Phase 03.
+
+## Phase 02.4 · Local verification passed
+
+Phase 02.3 accepted. [P2-12, P2-13, P2-15 and P2-16](docs/phase-02-4.md) corrected the lesson selector, playback metadata, lavender tokens and keyboard navigation. Local PostgreSQL suite 64/64, both Chromium layouts, TypeScript and production build passed. Both audits clean. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Await Phase 02.5 approval for P2-17 and recovery packaging.
+
+## Phase 02.3 · Local verification passed
+
+Phase 02.2 accepted. [P2-11 and P2-14](docs/phase-02-3.md) cover serialized capacity and server-driven switch eligibility. PostgreSQL 17.12 passed 62/62, desktop and mobile Chromium passed, build and TypeScript passed, both audits clean. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Await Phase 02.4 scope approval. Package recovery at Phase 02.5.
+
+## Phase 02.2 · Codex Cloud
+
+The owner approved the highest finalized human evaluation per assignment and accepted current-mentor ownership after switching. P2-07 through P2-10 updates and verification are recorded in [Phase 02.2](docs/phase-02-2.md). Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. P2-11 through P2-17 remain open. Stop for owner review before Phase 02.3.
+
+## Phase 02.1 · 2026-12-31 · Local verification passed
+
+P2-01 through P2-06 implemented locally. This supersedes the planning notes below. Phase 01 remains PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED. Only one optional resubmission after the first human evaluation is published. Keep immutable attempts, original completion credit, current verified mentor authorization and one equal eligibility unit per distinct evaluation. Never infer missing legacy recordings or a final score rule.
+
+Apply add-submission-attempts.sql transactionally after Phase 01 on disposable local fixtures only. Read the [implementation report](docs/phase-02-1.md) for files, migration, commands and evidence. PostgreSQL 17.12 passed 54/54 tests and separate independent migration recovery. Two Chromium workflows, type checks, build and both zero-finding audits passed. Codex Cloud only. Keep P2-07 through P2-17 and the hosted backlog open. Stop for owner review of legacy handling and score policy before further work.
+
+## 2026-12-31 · Codex Cloud only
+
+**Phase 01 PARTIAL — LOCAL VERIFIED, HOSTED VERIFICATION DEFERRED.** This supersedes earlier next steps. Supabase staging sjfhiemzegdrvgnpxefk remains reserved. No production access. Antigravity and GitHub Actions execution plans are canceled. Preserve both backup ZIPs. The [hosted release gate](docs/hosted-verification-backlog.md) is mandatory before deployment or final readiness.
+
+Miniflare now uses ws 8.23.4. All 53 local cases, type checks, production build and both audits passed. See [commands and evidence](docs/local-security-review.md). Phase 02 is authorized. [Audit and checklist](docs/phase-02-checklist.md) delivered before code changes. Next, test the one-resubmission limit and second human evaluation locally. Clarify timing before implementation. Preserve seven-day switching, cross-institution access, equal evaluation compensation, ₹4,000 per student per semester, multilingual lavender UI and the future AI architecture.
+
+Changed package.json and package-lock.json, AGENTS.md, PROJECT_CONTEXT.md, PROJECT_STATUS.md, HANDOFF.md, CHANGELOG.md and docs/phase-01-security.md. Added docs/local-security-review.md, docs/hosted-verification-backlog.md and docs/phase-02-checklist.md. Recovery uses a separate index and git apply --check --index followed by replay and file comparison.
+
+## 2026-12-31 · Phase 01 Step 11.4 session pooler retry
+
+Reconfirmed staging through management metadata. The runtime secret was unavailable and the certificate-only pooler probe returned connection refused before TLS, including on retry. No authentication, role creation or migration occurred. Recorded the staging credential replacement and network prerequisites in the [Step 11.4 report](docs/SkillFlex-Phase-01-Step-11-4.md#session-pooler-retry).
+
+## 2026-12-31 · Phase 01 Step 11.4 local rehearsal and hosted preflight
+
+Verified the hosted retirement baseline, PostgreSQL connector TLS and statement cancellation. Recorded the scoped credential blocker, reviewed schema and migration order, reran 53 local tests and checked build and dependency audits. Local PostgreSQL 17 migration and independent synthetic recovery passed. No hosted writes, deploy or Phase 02 work. [Step 11.4 report](docs/SkillFlex-Phase-01-Step-11-4.md)
+
+## 2026-12-31 · Phase 01 Step 11.3
+
+Verified the backup and drift checks, then retired four obsolete public relations and three Realtime memberships on the authorized project. Preserved managed resources. Postflight confirmed PostgreSQL TLS 1.3, an empty public schema and the Free plan. Rename and scoped credential changes remain pending. [Step 11.3 retirement](docs/SkillFlex-Phase-01-Step-11-3.md)
+
+## 2026-12-31 · Phase 01 Step 11.2
+
+Owner selected kachra as the proposed staging target. Created an encrypted logical backup and verified all 16 application rows and database configuration on isolated PostgreSQL 17, including recovery from the final artifact. Managed Supabase configuration recovery remains unverified. No hosted mutation. [Step 11.2 backup and recovery](docs/SkillFlex-Phase-01-Kachra-Backup-Report.md)
+
+## 2026-12-31 · Read-only kachra inspection
+
+Recorded the owner’s cancellation of Neon and inventoried kachra data, grants, Realtime, Auth counts, Storage and dependencies. All existing resources were preserved. The backup and Auth configuration gaps remain open. No code or tests changed. [kachra inspection](docs/SkillFlex-Phase-01-Kachra-Read-Only-Inspection.md)
+
+## 2026-12-31 · Phase 01 staging database eligibility follow-up
+
+Rechecked Supabase management inventory and cross-organization quota rules. Compared Neon Free, PostgreSQL 17 and existing Phase 01 SQL against official documentation. Identified remaining Supabase-specific verification. No hosted resource or runtime changed. [Provider comparison](docs/SkillFlex-Phase-01-Staging-Database-Provider-Comparison.md)
+
+## 2026-12-31 · Phase 01 Step 11.1
+
+Verified Supabase account plan and project allowance, checked current provider documentation, and recorded compatibility and recovery prerequisites. The account has zero Free slots. Scope was management metadata and source review. [Step 11.1 capacity report](docs/SkillFlex-Phase-01-Step-11-1-Capacity.md)
+
 ## Phase 01 Step 11 · Preflight only
 
 Verified cumulative patch against 26a7135 and matched 460b6e4. Added provider analysis, setup guide, variable register and pending hosted checklist. No runtime changes or hosted execution. Prior 53 tests preserved without rerunning. Phase 01 remains PARTIAL. [Step 11](docs/SkillFlex-Phase-01-Step-11-Preflight.md)

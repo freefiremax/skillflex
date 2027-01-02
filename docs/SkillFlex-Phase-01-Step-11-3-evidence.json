@@ -1,0 +1,84 @@
+{
+  "phase": "01",
+  "step": "11.3",
+  "phase_status": "PARTIAL",
+  "checked_at_utc": "2026-12-31T05:41:37Z",
+  "staging": {
+    "ref": "sjfhiemzegdrvgnpxefk",
+    "current_name": "kachra",
+    "desired_name": "skillflex-p01-staging",
+    "status_after": "ACTIVE_HEALTHY",
+    "region": "ap-south-1",
+    "postgres_version": "17.11",
+    "plan_before": "free",
+    "plan_after": "free",
+    "billing_invoice_verified": false
+  },
+  "production": {
+    "ref": "gpasfonvmtwokmnnuyki",
+    "name": "skillflex-staging",
+    "project_specific_access_in_this_step": false
+  },
+  "backup": {
+    "owner_confirmed_off_workspace_custody": true,
+    "ciphertext_sha256": "6c8360fc6f9534a5952449276885dda0e1dfe7a7564e7beedcf979b3aab122b8",
+    "ciphertext_checksum_verified": true,
+    "member_checksums_verified": 6,
+    "independent_postgres_17_restore_evidence_reviewed": true,
+    "recovered_rows": 16,
+    "constraints": 12,
+    "indexes": 5,
+    "policies": 8,
+    "realtime_memberships": 3,
+    "source_core_sha256": "d745f7e98cc1782af4b8395525c244d24567a39b49a604b666e466b17a7c62b5",
+    "captured_source_scope_drift_detected": false,
+    "full_supabase_control_plane_recovery_verified": false
+  },
+  "retirement": {
+    "migration_ledger_entry": "20261231054043_retire_kachra_obsolete_application_tables",
+    "identity_checked_before_each_attempt": true,
+    "source_checks_repeated_under_lock_before_ddl": true,
+    "expected_tables_removed_in_order": ["public.order_events", "public.orders", "public.listings", "public.profiles"],
+    "realtime_members_removed": ["public.listings", "public.order_events", "public.orders"],
+    "table_scoped_grants_and_policies_removed": true,
+    "drop_restrict": true,
+    "outside_inbound_foreign_keys": 0,
+    "dependent_views_outside_scope": 0,
+    "inheritance_links": 0,
+    "application_extension_members": 0,
+    "attempts": ["connector_confirmation_expired", "transaction_aborted_pre_ddl_on_cast_error", "committed_after_explicit_cast_fix"]
+  },
+  "before": {
+    "record_counts": {"listings": 6, "orders": 10, "profiles": 0, "order_events": 0},
+    "database_bytes": 12441267,
+    "public_relations": 4,
+    "public_policies": 8,
+    "public_realtime_members": 3
+  },
+  "after": {
+    "database_bytes": 12064435,
+    "public_relations": 0,
+    "public_functions": 0,
+    "public_policies": 0,
+    "public_realtime_members": 0,
+    "supabase_realtime_publication_preserved": true,
+    "event_triggers_preserved": 6,
+    "schema_acl_defaults_roles_memberships_extensions_match_backup": true,
+    "managed_resource_counts_match_backup": true,
+    "edge_functions": 0,
+    "connector_postgres_tls": "TLSv1.3",
+    "https_certificate_verified": true,
+    "direct_postgres_probe": "network unreachable from workspace",
+    "supavisor_runtime_login_verified": false
+  },
+  "open": {
+    "display_rename": "pending authorized project-management access",
+    "control_plane_settings_review": "pending read-only Data API, Auth, integration and billing evidence",
+    "credential_rotation_and_revocation": "pending scoped inventory and secure replacement handoff",
+    "skillflex_migrations_applied": false,
+    "historical_test_passes_preserved": 53,
+    "test_reruns": 0,
+    "deployment_performed": false,
+    "step_11_4_started": false
+  }
+}

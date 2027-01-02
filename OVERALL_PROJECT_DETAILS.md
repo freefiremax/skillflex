@@ -56,7 +56,7 @@ SkillFlex enforces an absolute product promise:
 ## 2. Target Audience & Commercial Model
 
 ### 2.1. Commercial Model: B2B2C Institutional Licensing
-- **Colleges Buy the Seats**: The platform is licensed by institutions (Colleges, Universities, Training & Placement Cells) on an annual per-student subscription model.
+- **Colleges Buy the Seats**: Institutions license seats at ₹4,000 per student per semester. Mentor switching and one eligible resubmission carry no extra charge.
 - **Zero Cost to Students**: Students access all features, mentors, practice games, and live sessions without personal payments, paywalls, or in-app purchases.
 - **Cross-Institutional Mentor Pool**: Mentors do not belong to the student's college. Students can switch mentors without losing their historical progress, recordings, or feedback logs.
 
@@ -435,10 +435,10 @@ Create a `.env` file in the root directory (based on `.env.example`):
 
 ```bash
 # Database connection string (PostgreSQL)
-DATABASE_URL="postgresql://user:password@localhost:5432/skillflex?schema=public"
+# Supply DATABASE_URL using local configuration.
 
 # Authentication secret
-JWT_SECRET="super-secret-jwt-key-change-in-production"
+# Generate JWT_SECRET with npm run env.
 
 # Application server ports
 PORT=4000

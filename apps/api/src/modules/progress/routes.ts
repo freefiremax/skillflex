@@ -1,3 +1,4 @@
+import { enrolledStudent } from '../orgs/enrollment.js'
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '@skillflex/db'
 import { deriveLevel, type LevelInput } from '@skillflex/shared'
@@ -31,16 +32,16 @@ export async function progressRoutes(app: FastifyInstance) {
    */
   app.get('/me', { preHandler: requireRole('student') }, async (request) => {
     const studentId = currentStudentId(request)
-    const [facts, human] = await Promise.all([
+    const [facts, human, feedback, completedAssignments] = await Promise.all([
       loadEffortFacts(studentId),
       averageRubricPct(studentId),
+      prisma.feedback.count({ where: { submission: { studentId } } }),
+      prisma.submission.count({ where: { studentId, attempt: 1, status: 'reviewed', feedback: { isNot: null } } }),
     ])
     const effort = effortScore(facts)
 
-    const feedback = await prisma.feedback.count({ where: { submission: { studentId } } })
-
     const input: LevelInput = {
-      feedbackCount: feedback,
+      feedbackCount: completedAssignments,
       avgRubricPct: human,
       submissionsCount: facts.submissionsCount,
       wordsCleared: facts.wordsCleared,
@@ -52,6 +53,7 @@ export async function progressRoutes(app: FastifyInstance) {
 
     return {
       level,
+      completedAssignments,
       effort: { score: effort, facts },
       humanRubric: { score: human, feedbackCount: feedback },
       note: 'Your level is derived from your mentors’ feedback plus what you actually did. No AI computes it, and nothing is stored.',
@@ -61,7 +63,7 @@ export async function progressRoutes(app: FastifyInstance) {
   /**
    * Top gainers within the student's own college. Ranks EFFORT, never quality.
    *
-   * Scoped to the student's org (via cohort → org, or org membership). A
+   * Scoped to the student's enrollment, even before a cohort is assigned. A
    * student with no college sees an empty board — there is no sensible "everyone
    * on the platform" board for a product where a lecture is private to a campus.
    */
@@ -70,26 +72,33 @@ export async function progressRoutes(app: FastifyInstance) {
 
     const profile = await prisma.studentProfile.findUnique({
       where: { id: studentId },
-      include: {
-        cohort: { include: { org: true } },
-        user: { select: { name: true } },
+      select: {
+        user: { select: {
+          name: true,
+          memberships: {
+            where: { role: 'student' },
+            select: { org: { select: { id: true, name: true } } },
+            take: 2,
+          },
+        } },
       },
     })
     if (!profile) throw notFound('Student profile not found')
 
-    const orgId = profile.cohort?.orgId ?? null
-    if (!orgId) {
+    const memberships = profile.user.memberships
+    const org = memberships.length === 1 ? memberships[0]?.org : null
+    if (!org) {
       return {
         scopedTo: null,
         you: { name: profile.user.name, score: 0, rank: null },
         peers: [],
-        note: 'You are not attached to a college yet, so there is no leaderboard to show.',
+        note: 'A single college enrollment is required to show the leaderboard.',
       }
     }
 
-    // All students in the same org, via cohort membership.
+    // Never include a peer solely because a stale cohort points into this college.
     const peers = await prisma.studentProfile.findMany({
-      where: { cohort: { orgId } },
+      where: { user: { ...enrolledStudent(org.id), isActive: true } },
       include: { user: { select: { name: true } } },
     })
 
@@ -124,7 +133,7 @@ export async function progressRoutes(app: FastifyInstance) {
     const you = ranked.find((r) => r.isYou) ?? null
 
     return {
-      scopedTo: profile.cohort?.org.name ?? null,
+      scopedTo: org.name,
       you: you ? { name: you.name, score: you.score, rank: you.rank } : null,
       peers: ranked.map((r) => ({
         studentId: r.studentId,

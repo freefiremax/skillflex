@@ -142,12 +142,7 @@ function createGroqEngine(apiKey: string): SupportEngine {
       }
 
       if (!res.ok) {
-        // The upstream message names the real problem (bad key, retired model
-        // id, rate limit) and it is worth surfacing rather than flattening — but
-        // it is an untrusted string, so it is truncated and never given the
-        // user's own words back.
-        const detail = data?.error?.message ?? raw.slice(0, 200)
-        throw new Error(`Support model returned ${res.status}: ${detail}`)
+        throw new Error('Support provider request failed')
       }
 
       const text = data?.choices?.[0]?.message?.content?.trim()
